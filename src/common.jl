@@ -14,28 +14,73 @@ function common_simulation()
 end
 
 """
-    buildpaths()
+    buildAVIDpaths()
 
-Return a vector of `(Transmitter, Receiver)` propagation paths used in the scenarios.
+Return a vector of `(Transmitter, Receiver)` propagation paths from the Array for VLF Imaging of the D-region (AVID).
 """
-function buildpaths()
-    transmitters = [TRANSMITTER[:NLK], TRANSMITTER[:NML]]
+function buildAVIDpaths()
+    transmitters = [
+        Transmitter{VerticalDipole}(TRANSMITTER[:NLK].name, TRANSMITTER[:NLK].latitude, TRANSMITTER[:NLK].longitude, TRANSMITTER[:NLK].antenna, TRANSMITTER[:NLK].frequency,240e3),    
+        Transmitter{VerticalDipole}(TRANSMITTER[:NML].name, TRANSMITTER[:NML].latitude, TRANSMITTER[:NML].longitude, TRANSMITTER[:NML].antenna, TRANSMITTER[:NML].frequency, 235e3)
+    ]
     receivers = [
-        Receiver("Whitehorse", 60.724, -135.043, 0.0, VerticalDipole()),
-        Receiver("Churchill", 58.74, -94.085, 0.0, VerticalDipole()),
-        Receiver("Stony Rapids", 59.253, -105.834, 0.0, VerticalDipole()),
-        Receiver("Fort Smith", 60.006, -111.92, 0.0, VerticalDipole()),
-        Receiver("Bella Bella", 52.1675508, -128.1545219, 0.0, VerticalDipole()),
-        Receiver("Nahanni Butte", 61.0304412, -123.3926734, 0.0, VerticalDipole()),
-        Receiver("Juneau", 58.32, -134.41, 0.0, VerticalDipole()),
-        Receiver("Ketchikan", 55.35, -131.673, 0.0, VerticalDipole()),
-        Receiver("Winnipeg", 49.8822, -97.1308, 0.0, VerticalDipole()),
-        Receiver("IslandLake", 53.8626, -94.6658, 0.0, VerticalDipole()),
-        Receiver("Gillam", 56.3477, -94.7093, 0.0, VerticalDipole())
+        Receiver("WHI", 60.751, -135.101, 0.0, VerticalDipole()),
+        Receiver("CH", 58.763, -94.080, 0.0, VerticalDipole()),
+        Receiver("RAB", 58.222, -103.680, 0.0, VerticalDipole()),
+        Receiver("FSM", 60.026, -111.931, 0.0, VerticalDipole()),
+        Receiver("CAL", 51.654, -128.133, 0.0, VerticalDipole()),
+        Receiver("FSI", 61.757, -121.229, 0.0, VerticalDipole()),
+        Receiver("JU", 58.590, -134.904, 0.0, VerticalDipole()),
+        Receiver("PRU", 54.310, -130.326, 0.0, VerticalDipole()),
+        Receiver("PIN", 50.258, -95.865, 0.0, VerticalDipole()),
+        Receiver("ISL", 53.855, -94.660, 0.0, VerticalDipole()),
+        Receiver("GIL", 56.377, -94.644, 0.0, VerticalDipole())
     ]
     paths = [(tx, rx) for tx in transmitters for rx in receivers]
 
     return paths
+end
+
+"""
+    buildAVIDpluspaths()
+
+Return a vector of `(Transmitter, Receiver)` propagation paths from AVID including an AARDVARK receiver near Edmonton.
+"""
+function buildAVIDpluspaths()
+    transmitters = [
+        Transmitter{VerticalDipole}(TRANSMITTER[:NLK].name, TRANSMITTER[:NLK].latitude, TRANSMITTER[:NLK].longitude, TRANSMITTER[:NLK].antenna, TRANSMITTER[:NLK].frequency,240e3),    
+        Transmitter{VerticalDipole}(TRANSMITTER[:NML].name, TRANSMITTER[:NML].latitude, TRANSMITTER[:NML].longitude, TRANSMITTER[:NML].antenna, TRANSMITTER[:NML].frequency, 235e3)
+    ]
+    receivers = [
+        Receiver("WHI", 60.751, -135.101, 0.0, VerticalDipole()),
+        Receiver("CH", 58.763, -94.080, 0.0, VerticalDipole()),
+        Receiver("RAB", 58.222, -103.680, 0.0, VerticalDipole()),
+        Receiver("FSM", 60.026, -111.931, 0.0, VerticalDipole()),
+        Receiver("CAL", 51.654, -128.133, 0.0, VerticalDipole()),
+        Receiver("FSI", 61.757, -121.229, 0.0, VerticalDipole()),
+        Receiver("JU", 58.590, -134.904, 0.0, VerticalDipole()),
+        Receiver("PRU", 54.310, -130.326, 0.0, VerticalDipole()),
+        Receiver("PIN", 50.258, -95.865, 0.0, VerticalDipole()),
+        Receiver("ISL", 53.855, -94.660, 0.0, VerticalDipole()),
+        Receiver("GIL", 56.377, -94.644, 0.0, VerticalDipole()),
+        Receiver("ED", 53.147, 113.343, 0.0, VerticalDipole())
+    ]
+    paths = [(tx, rx) for tx in transmitters for rx in receivers]
+
+    return paths
+end
+
+"""
+    pathpts(tx, rx; dist=100e3) → (line, wpts)
+
+Return a `GeodesicLine` and waypoints `wpts` from `tx` to `rx` of path tuple `p`
+with waypoints every `dist` meters along the path.
+"""
+function pathpts(tx, rx; dist=100e3)
+    line = GeodesicLine(tx, rx)
+    wpts = waypoints(line; dist=dist)[1:end-1]
+
+    return line, wpts
 end
 
 "Localize grid points to propagation paths using `obs2grid_distance`."
@@ -61,45 +106,13 @@ function localize!(v, x_grid, y_grid, localizationfcn, modelproj)
     return v
 end
 
-"GaussianRegion used to represent EPP patches."
-struct GaussianRegion
-    peak::Float64
-    x0::Float64
-    y0::Float64
-    σx²::Float64
-    σy²::Float64
-    θ::Float64  # rad, rotation CW
-    p::Float64
-end
-GaussianRegion(peak, x0, y0, σx²,σy², θ) = GaussianRegion(peak, x0, y0, σx², σy², θ, 1)
-
-function (r::GaussianRegion)(x, y)
-    x0, y0 = r.x0, r.y0
-    θ, σx², σy² = r.θ, r.σx², r.σy²
-    p = r.p
-
-    s, c = sincos(θ)
-    s², c² = s^2, c^2
-    s2θ = sin(2θ)
-
-    a = c²/(2σx²) + s²/(2σy²)
-    b = -s2θ/(4σx²) + s2θ/(4σy²)
-    c = s²/(2σx²) + c²/(2σy²)
-
-    f = r.peak*exp(-(a*(x - x0)^2 + 2b*(x - x0)*(y - y0) + c*(y - y0)^2)^p)
-
-    return f
-end
-
 """
     waittruth(name, background, epp=nothing; force=false)
 
 Generate simulated truth observations when the truth ionosphere has a Wait and Spies
 exponential profile.
 """
-function waittruth(name, background, epp=nothing; force=false)
-    paths = buildpaths()
-
+function waittruth(name, background, epp=nothing; force=false, paths=buildAVIDpaths())
     @unpack dt, pathstep, hbfcn, rng, σamp, σphase = background
 
     obs_fname = resdir(name*".jld2")
@@ -129,7 +142,7 @@ function waittruth(name, background, epp=nothing; force=false)
 end
 
 function waitsegmentediono(tx, rx, dt, hbfcn, patch=nothing; pathstep=100e3)
-    _, wpts = SIA.pathpts(tx, rx; dist=pathstep)
+    _, wpts = pathpts(tx, rx; dist=pathstep)
     geoaz = inverse(tx.longitude, tx.latitude, rx.longitude, rx.latitude).azi
 
     wvgs = Vector{HomogeneousWaveguide{Species}}(undef, length(wpts))
@@ -183,20 +196,13 @@ Generate simulated truth observations with realistic ionosphere profiles.
 data = truth("obs_day1", day1(), epp1())
 ```
 """
-function truth(name, background, epp=nothing; force=false)
-    paths = buildpaths()
+function truth(name, background; force=false, paths=buildAVIDpaths())
 
     @unpack dt, pathstep, elonly, rng, σamp, σphase = background
 
     obs_fname = resdir(name*".jld2")
     if force || !isfile(obs_fname)
-        if isnothing(epp)
-            obsamp, obsphase = batchpropagate(paths, dt; elonly, pathstep)
-        else
-            @unpack patch, ee = epp
-            obsamp, obsphase = batchpropagate(paths, dt, patch, ee; elonly, pathstep)
-        end
-
+        obsamp, obsphase = batchpropagate(paths, dt; elonly, pathstep)
         jldsave(obs_fname; obsamp, obsphase)
     else
         f = jldopen(obs_fname, "r")
@@ -214,11 +220,11 @@ function truth(name, background, epp=nothing; force=false)
     return data
 end
 
-function segmentediono(tx, rx, gs, dt::DateTime, patch=nothing, ee=nothing; elonly::Bool, pathstep=100e3)
+function segmentediono(tx, rx, gs, dt::DateTime; elonly::Bool, pathstep=100e3)
     z = 0:110
     h = z*1000
 
-    _, wpts = SIA.pathpts(tx, rx; dist=pathstep)
+    _, wpts = pathpts(tx, rx; dist=pathstep)
 
     geoaz = inverse(tx.longitude, tx.latitude, rx.longitude, rx.latitude).azi
 
@@ -234,22 +240,12 @@ function segmentediono(tx, rx, gs, dt::DateTime, patch=nothing, ee=nothing; elon
         ground = GROUND[LMPTools.get_groundcode(wpt.lat, wpt.lon)]
         bfield = igrf(geoaz, wpt.lat, wpt.lon, year(dt))
 
-        if !isnothing(patch) && !isnothing(ee)
-            flux = patch(wpt.lon, wpt.lat)
-            background, perturbed = chargeprofiles(flux, wpt.lat, wpt.lon, ee, z, dt)
-            n1 = Interpolations.interpolate(h, perturbed[:,1], FritschButlandMonotonicInterpolation())
-            n2 = Interpolations.interpolate(h, perturbed[:,2], FritschButlandMonotonicInterpolation())
-            n3 = Interpolations.interpolate(h, perturbed[:,3], FritschButlandMonotonicInterpolation())
-            n4 = Interpolations.interpolate(h, perturbed[:,4], FritschButlandMonotonicInterpolation())
-            n5 = Interpolations.interpolate(h, perturbed[:,5], FritschButlandMonotonicInterpolation())
-        else
-            background = chargeprofiles(wpt.lat, wpt.lon, z, dt)
-            n1 = Interpolations.interpolate(h, background[:,1], FritschButlandMonotonicInterpolation())
-            n2 = Interpolations.interpolate(h, background[:,2], FritschButlandMonotonicInterpolation())
-            n3 = Interpolations.interpolate(h, background[:,3], FritschButlandMonotonicInterpolation())
-            n4 = Interpolations.interpolate(h, background[:,4], FritschButlandMonotonicInterpolation())
-            n5 = Interpolations.interpolate(h, background[:,5], FritschButlandMonotonicInterpolation())
-        end
+        background = chargeprofiles(wpt.lat, wpt.lon, z, dt)
+        n1 = Interpolations.interpolate(h, background[:,1], FritschButlandMonotonicInterpolation())
+        n2 = Interpolations.interpolate(h, background[:,2], FritschButlandMonotonicInterpolation())
+        n3 = Interpolations.interpolate(h, background[:,3], FritschButlandMonotonicInterpolation())
+        n4 = Interpolations.interpolate(h, background[:,4], FritschButlandMonotonicInterpolation())
+        n5 = Interpolations.interpolate(h, background[:,5], FritschButlandMonotonicInterpolation())
 
         if elonly
             species = Species(QE, ME, n1, electroncollisionfrequency)
@@ -271,18 +267,18 @@ function segmentediono(tx, rx, gs, dt::DateTime, patch=nothing, ee=nothing; elon
     propagate(wvg, tx, gs)
 end
 
-function segmentediono(tx, rx, dt::DateTime, patch=nothing, ee=nothing; elonly::Bool, pathstep=100e3)
+function segmentediono(tx, rx, dt::DateTime; elonly::Bool, pathstep=100e3)
     gs = GroundSampler(range(tx, rx), Fields.Ez)
-    segmentediono(tx, rx, gs, dt, patch, ee; elonly, pathstep)
+    segmentediono(tx, rx, gs, dt; elonly, pathstep)
 end
 
-function batchpropagate(paths, dt, patch=nothing, ee=nothing; elonly, pathstep)
+function batchpropagate(paths, dt; elonly, pathstep)
     amps = Vector{Float64}(undef, length(paths))
     phases = similar(amps)
     @showprogress for i in eachindex(paths)
         tx, rx = paths[i]
         
-        _, a, p = segmentediono(tx, rx, dt, patch, ee; elonly, pathstep)
+        _, a, p = segmentediono(tx, rx, dt; elonly, pathstep)
         
         amps[i] = a
         phases[i] = p
