@@ -14,6 +14,13 @@ function common_simulation()
 end
 
 """
+    pathname(p)
+
+Return path name string for (transmitter, receiver) path tuple `p`.
+"""
+pathname(p) = p[1].name*"-"*p[2].name
+
+"""
     buildAVIDpaths()
 
 Return a vector of `(Transmitter, Receiver)` propagation paths from the Array for VLF Imaging of the D-region (AVID).

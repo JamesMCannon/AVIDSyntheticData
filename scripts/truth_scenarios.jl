@@ -1,4 +1,4 @@
-import Imaging
+import AVIDSyntheticData
 using Dates
 using LMPTools
 
@@ -13,7 +13,7 @@ function day1()
 
     σamp, σphase = 0.1, deg2rad(1.0)
 
-    rng = Imaging.reset_rng()
+    rng = AVIDSyntheticData.reset_rng()
 
     return (;dt, elonly, pathstep, σamp, σphase, rng)
 end
@@ -25,7 +25,7 @@ function waitday1()
     
     pathstep = 50e3
 
-    rng = Imaging.reset_rng()
+    rng = AVIDSyntheticData.reset_rng()
 
     function hbfcn(lon, lat, dt)
         sza = zenithangle(lat, lon, dt)
@@ -49,7 +49,7 @@ function morning1()
 
     σamp, σphase = 0.1, deg2rad(1.0)
 
-    rng = Imaging.reset_rng()
+    rng = AVIDSyntheticData.reset_rng()
 
     return (;dt, elonly, pathstep, σamp, σphase, rng)
 end
@@ -61,7 +61,7 @@ function waitmorning1()
     
     pathstep = 50e3
 
-    rng = Imaging.reset_rng()
+    rng = AVIDSyntheticData.reset_rng()
 
     function hbfcn(lon, lat, dt)
         sza = zenithangle(lat, lon, dt)
@@ -84,7 +84,7 @@ function night1()
     
     pathstep = 50e3
 
-    rng = Imaging.reset_rng()
+    rng = AVIDSyntheticData.reset_rng()
 
     return (;dt, elonly, pathstep, σamp, σphase, rng)
 end
@@ -98,7 +98,7 @@ function waitnight1()
     
     pathstep = 50e3
 
-    rng = Imaging.reset_rng()
+    rng = AVIDSyntheticData.reset_rng()
 
     function hbfcn(lon, lat, dt)
         sza = zenithangle(lat, lon, dt)
