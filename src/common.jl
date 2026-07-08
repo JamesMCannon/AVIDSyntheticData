@@ -13,6 +13,25 @@ function common_simulation()
     return (;modelproj, west, east, south, north)
 end
 
+# Projection helpers — mirrors MVIA definitions exactly
+wgs84() = "+proj=longlat +datum=WGS84 +no_defs"
+esri_102010() = "ESRI:102010"
+
+function build_xygrid(west, east, south, north,
+                      fromproj=wgs84(), toproj=esri_102010(); dr=300e3)
+    trans = Proj.Transformation(fromproj, toproj)
+    pts = [trans(west, north), trans(east, north), trans(west, south), trans(east, south)]
+    xmin, xmax = extrema(getindex.(pts, 1))
+    ymin, ymax = extrema(getindex.(pts, 2))
+    x_grid = range(xmin - 2dr, xmax + 2dr; step=dr)
+    y_grid = range(ymin - 2dr, ymax + 2dr; step=dr)
+    return x_grid, y_grid
+end
+
+function densify(x_grid, y_grid)
+    return reshape(reinterpret(Float64, [(x, y) for x in x_grid for y in y_grid]), 2, :)
+end
+
 """
     pathname(p)
 
@@ -70,7 +89,7 @@ function buildAVIDpluspaths()
         Receiver("PIN", 50.258, -95.865, 0.0, VerticalDipole()),
         Receiver("ISL", 53.855, -94.660, 0.0, VerticalDipole()),
         Receiver("GIL", 56.377, -94.644, 0.0, VerticalDipole()),
-        Receiver("ED", 53.147, 113.343, 0.0, VerticalDipole())
+        Receiver("ED", 53.147, -113.343, 0.0, VerticalDipole())
     ]
     paths = [(tx, rx) for tx in transmitters for rx in receivers]
 
@@ -111,6 +130,36 @@ function localize!(v, x_grid, y_grid, localizationfcn, modelproj)
     v[.!locmask] .= NaN
 
     return v
+end
+
+"GaussianRegion used to represent EPP patches."
+struct GaussianRegion
+    peak::Float64
+    x0::Float64
+    y0::Float64
+    σx²::Float64
+    σy²::Float64
+    θ::Float64  # rad, rotation CW
+    p::Float64
+end
+GaussianRegion(peak, x0, y0, σx²,σy², θ) = GaussianRegion(peak, x0, y0, σx², σy², θ, 1)
+
+function (r::GaussianRegion)(x, y)
+    x0, y0 = r.x0, r.y0
+    θ, σx², σy² = r.θ, r.σx², r.σy²
+    p = r.p
+
+    s, c = sincos(θ)
+    s², c² = s^2, c^2
+    s2θ = sin(2θ)
+
+    a = c²/(2σx²) + s²/(2σy²)
+    b = -s2θ/(4σx²) + s2θ/(4σy²)
+    c = s²/(2σx²) + c²/(2σy²)
+
+    f = r.peak*exp(-(a*(x - x0)^2 + 2b*(x - x0)*(y - y0) + c*(y - y0)^2)^p)
+
+    return f
 end
 
 """
@@ -203,20 +252,27 @@ Generate simulated truth observations with realistic ionosphere profiles.
 data = truth("obs_day1", day1(), epp1())
 ```
 """
-function truth(name, background; force=false, paths=buildAVIDpaths())
+function truth(name, background, epp=nothing; force=false, paths=buildAVIDpaths())
 
     @unpack dt, pathstep, elonly, rng, σamp, σphase = background
 
     obs_fname = resdir(name*".jld2")
+
+    npaths = length(paths)
     if force || !isfile(obs_fname)
-        obsamp, obsphase = batchpropagate(paths, dt; elonly, pathstep)
+        if isnothing(epp)
+            obsamp, obsphase = batchpropagate(paths, dt; elonly, pathstep)
+        else
+            @unpack patch, ee = epp
+            obsamp, obsphase = batchpropagate(paths, dt, patch, ee; elonly, pathstep)
+        end
         jldsave(obs_fname; obsamp, obsphase)
     else
         f = jldopen(obs_fname, "r")
         obsamp, obsphase = f["obsamp"], f["obsphase"]
     end
 
-    npaths = length(paths)
+    
     data = KeyedArray(Array{Float64,3}(undef, 4, npaths, DATALENGTH);
         field=[:amp, :phase, :amp_noiseless, :phase_noiseless], path=pathname.(paths), t=1:DATALENGTH)
     data(:amp_noiseless) .= obsamp
@@ -227,7 +283,7 @@ function truth(name, background; force=false, paths=buildAVIDpaths())
     return data
 end
 
-function segmentediono(tx, rx, gs, dt::DateTime; elonly::Bool, pathstep=100e3)
+function segmentediono(tx, rx, gs, dt::DateTime, patch=nothing, ee=nothing; elonly::Bool, pathstep=100e3)
     z = 0:110
     h = z*1000
 
@@ -241,18 +297,37 @@ function segmentediono(tx, rx, gs, dt::DateTime; elonly::Bool, pathstep=100e3)
         wvgs = Vector{HomogeneousWaveguide{NTuple{5, Species}}}(undef, length(wpts))
     end
 
+    println("\nCalculating profiles for ", length(wpts), " waypoints from ", tx.name, " to ", rx.name)
+
     for i in eachindex(wpts)
         wpt = wpts[i]
         
         ground = GROUND[LMPTools.get_groundcode(wpt.lat, wpt.lon)]
         bfield = igrf(geoaz, wpt.lat, wpt.lon, year(dt))
 
-        background = chargeprofiles(wpt.lat, wpt.lon, z, dt)
-        n1 = Interpolations.interpolate(h, background[:,1], FritschButlandMonotonicInterpolation())
-        n2 = Interpolations.interpolate(h, background[:,2], FritschButlandMonotonicInterpolation())
-        n3 = Interpolations.interpolate(h, background[:,3], FritschButlandMonotonicInterpolation())
-        n4 = Interpolations.interpolate(h, background[:,4], FritschButlandMonotonicInterpolation())
-        n5 = Interpolations.interpolate(h, background[:,5], FritschButlandMonotonicInterpolation())
+        if !isnothing(patch) && !isnothing(ee)
+            flux = patch(wpt.lon, wpt.lat)
+            local background, perturbed
+            try
+                background, perturbed = chargeprofiles(flux, wpt.lat, wpt.lon, ee, z, dt)
+            catch e
+                @warn "chargeprofiles failed at waypoint $i ($(wpt.lat), $(wpt.lon)) flux=$flux, falling back to background" exception=e
+                background = chargeprofiles(wpt.lat, wpt.lon, z, dt)
+                perturbed = background  # treat as unperturbed
+            end
+            n1 = Interpolations.interpolate(h, perturbed[:,1], FritschButlandMonotonicInterpolation())
+            n2 = Interpolations.interpolate(h, perturbed[:,2], FritschButlandMonotonicInterpolation())
+            n3 = Interpolations.interpolate(h, perturbed[:,3], FritschButlandMonotonicInterpolation())
+            n4 = Interpolations.interpolate(h, perturbed[:,4], FritschButlandMonotonicInterpolation())
+            n5 = Interpolations.interpolate(h, perturbed[:,5], FritschButlandMonotonicInterpolation())
+        else
+            background = chargeprofiles(wpt.lat, wpt.lon, z, dt)
+            n1 = Interpolations.interpolate(h, background[:,1], FritschButlandMonotonicInterpolation())
+            n2 = Interpolations.interpolate(h, background[:,2], FritschButlandMonotonicInterpolation())
+            n3 = Interpolations.interpolate(h, background[:,3], FritschButlandMonotonicInterpolation())
+            n4 = Interpolations.interpolate(h, background[:,4], FritschButlandMonotonicInterpolation())
+            n5 = Interpolations.interpolate(h, background[:,5], FritschButlandMonotonicInterpolation())
+        end
 
         if elonly
             species = Species(QE, ME, n1, electroncollisionfrequency)
@@ -274,22 +349,104 @@ function segmentediono(tx, rx, gs, dt::DateTime; elonly::Bool, pathstep=100e3)
     propagate(wvg, tx, gs)
 end
 
-function segmentediono(tx, rx, dt::DateTime; elonly::Bool, pathstep=100e3)
+function segmentediono(tx, rx, dt::DateTime, patch=nothing, ee=nothing; elonly::Bool, pathstep=100e3)
     gs = GroundSampler(range(tx, rx), Fields.Ez)
-    segmentediono(tx, rx, gs, dt; elonly, pathstep)
+    segmentediono(tx, rx, gs, dt, patch, ee; elonly, pathstep)
 end
 
-function batchpropagate(paths, dt; elonly, pathstep)
+function batchpropagate(paths, dt, patch=nothing, ee=nothing; elonly, pathstep)
     amps = Vector{Float64}(undef, length(paths))
     phases = similar(amps)
     @showprogress for i in eachindex(paths)
         tx, rx = paths[i]
         
-        _, a, p = segmentediono(tx, rx, dt; elonly, pathstep)
+        _, a, p = segmentediono(tx, rx, dt, patch, ee; elonly, pathstep)
         
         amps[i] = a
         phases[i] = p
     end
 
     return amps, phases
+end
+
+"""
+    truth_Ne_grid(name, background, epp=nothing; force=false)
+
+Compute electron density Ne [m⁻³] vs altitude at every point of the LETKF state grid
+and save to a JLD2 file.
+
+The grid matches the one built in `init_params()`:
+  - same geographic bounds from `common_simulation()`
+  - same `dr = 300e3` m spacing
+  - same `esri_102010` projection
+
+The saved file contains:
+  - `x_grid` :: StepRangeLen   — projected x coordinates (m)
+  - `y_grid` :: StepRangeLen   — projected y coordinates (m)
+  - `z_km`   :: Vector{Int}    — altitude levels 0:110 km
+  - `Ne_grid` :: Array{Float64,3} — size (ny, nx, nz), Ne in m⁻³
+  - `lola`   :: Vector{Tuple}  — (lon, lat) for each flattened grid point (y-fastest)
+"""
+function truth_Ne_grid(name, background, epp=nothing; force=false)
+    fname = resdir(name * "_Ne_grid.jld2")
+    force || isfile(fname) && return jldopen(fname, "r") do f
+        f["x_grid"], f["y_grid"], f["z_km"], f["Ne_grid"]
+    end
+
+    @unpack dt = background
+    @unpack modelproj, west, east, south, north = common_simulation()
+
+    # Replicate the exact LETKF grid (must match init_params dr=300e3)
+    dr = 50e3
+    println("Building grid with dr = $dr m spacing...")
+    x_grid, y_grid = build_xygrid(west, east, south, north, wgs84(), modelproj; dr)
+
+    # All grid points → lon/lat.  densify iterates x outer, y inner → y-fastest layout.
+    trans_back = Proj.Transformation(modelproj, wgs84())
+    xy_dense = densify(x_grid, y_grid)          # 2 × (nx*ny)
+    lola = [trans_back(xy_dense[1,i], xy_dense[2,i]) for i in axes(xy_dense, 2)]
+
+    z = 0:110          # altitude grid in km, same as segmentediono
+    nz = length(z)
+    npts = length(lola)
+    nx, ny = length(x_grid), length(y_grid)
+
+    Ne_flat = Matrix{Float64}(undef, npts, nz)
+
+    patch = isnothing(epp) ? nothing : epp.patch
+    ee    = isnothing(epp) ? nothing : epp.ee
+
+    @showprogress "Ne grid" for i in eachindex(lola)
+        lon, lat = lola[i]
+
+        # Points outside the geographic bounds get NaN (localization will mask them anyway)
+        if lon < west || lon > east || lat < south || lat > north
+            Ne_flat[i, :] .= NaN
+            continue
+        end
+
+        if !isnothing(patch) && !isnothing(ee)
+            flux = patch(lon, lat)
+            try
+                _, perturbed = chargeprofiles(flux, lat, lon, ee, z, dt)
+                Ne_flat[i, :] = perturbed[:, 1]   # column 1 = Ne
+            catch e
+                @warn "chargeprofiles (EPP) failed at ($lat, $lon), using background" exception=e
+                bg = chargeprofiles(lat, lon, z, dt)
+                Ne_flat[i, :] = bg[:, 1]
+            end
+        else
+            bg = chargeprofiles(lat, lon, z, dt)
+            Ne_flat[i, :] = bg[:, 1]
+        end
+    end
+
+    # Reshape: densify is x-outer/y-inner → linear index has y varying fastest
+    # → reshape to (ny, nx, nz) so Ne_grid[iy, ix, iz] indexes naturally
+    Ne_grid = reshape(Ne_flat, ny, nx, nz)
+
+    jldsave(fname; x_grid=collect(x_grid), y_grid=collect(y_grid),
+                   z_km=collect(z), Ne_grid, lola)
+
+    return x_grid, y_grid, z, Ne_grid
 end

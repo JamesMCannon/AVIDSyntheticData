@@ -2,6 +2,8 @@ import AVIDSyntheticData
 using Dates
 using LMPTools
 
+using EPPIonization
+
 ########
 # "Background" scenarios, without EPP
 
@@ -111,4 +113,84 @@ function waitnight1()
     end
 
     return (;dt, hbfcn, pathstep, σamp, σphase, rng)
+end
+
+
+########
+# EPP scenarios for radio propagation
+
+function eppa()
+    # Define patch in wgs84
+    patch_lon = -110
+    patch_lat = 55
+    patch_width, patch_height = 3, 1.5
+    peakflux = 1e5
+    patch_xy = [patch_lon patch_lat]
+    patch_θ = deg2rad(0)
+    patch = AVIDSyntheticData.GaussianRegion(peakflux, patch_xy[1], patch_xy[2], patch_width^2, patch_height^2, patch_θ, 4)
+
+    energy = 90e3:1e4:2e6  # 90 keV to 2.2 MeV every 10 keV
+    energydis = exp.(-energy/2e5)  # f(E) = exp(-E/β) where β = 200 keV
+    pitchangle = 0:90
+    pitchangledis = ones(length(pitchangle))
+    ee = EnergeticElectrons(energy, energydis, pitchangle, pitchangledis)
+
+    return (;patch, ee)
+end
+
+function eppb()
+    # Define patch in wgs84
+    patch_lon = -120
+    patch_lat = 55
+    patch_width, patch_height = 11, 1.3
+    peakflux = 1e5
+    patch_xy = [patch_lon patch_lat]
+    patch_θ = deg2rad(1.5)
+    patch = AVIDSyntheticData.GaussianRegion(peakflux, patch_xy[1], patch_xy[2], patch_width^2, patch_height^2, patch_θ, 4)
+
+    energy = 90e3:1e4:2e6  # 90 keV to 2.2 MeV every 10 keV
+    energydis = exp.(-energy/2e5)  # f(E) = exp(-E/β) where β = 200 keV
+    pitchangle = 0:90
+    pitchangledis = ones(length(pitchangle))
+    ee = EnergeticElectrons(energy, energydis, pitchangle, pitchangledis)
+
+    return (;patch, ee)
+end
+
+function eppc()
+    # Define patch in wgs84
+    patch_lon = -125
+    patch_lat = 58
+    patch_width, patch_height = 12, 1.5
+    peakflux = 1e4
+    patch_xy = [patch_lon patch_lat]
+    patch_θ = deg2rad(-3)
+    patch = AVIDSyntheticData.GaussianRegion(peakflux, patch_xy[1], patch_xy[2], patch_width^2, patch_height^2, patch_θ, 4)
+
+    energy = 90e3:1e4:2e6  # 90 keV to 2.2 MeV every 10 keV
+    energydis = exp.(-energy/2e5)  # f(E) = exp(-E/β) where β = 200 keV
+    pitchangle = 0:90
+    pitchangledis = ones(length(pitchangle))
+    ee = EnergeticElectrons(energy, energydis, pitchangle, pitchangledis)
+
+    return (;patch, ee)
+end
+
+function eppd()
+    # Define patch in wgs84
+    patch_lon = -100
+    patch_lat = 52
+    patch_width, patch_height = 6.0, 0.6
+    peakflux = 1e4
+    patch_xy = [patch_lon patch_lat]
+    patch_θ = deg2rad(0)
+    patch = AVIDSyntheticData.GaussianRegion(peakflux, patch_xy[1], patch_xy[2], patch_width^2, patch_height^2, patch_θ, 4)
+
+    energy = 90e3:1e4:2e6  # 90 keV to 2.2 MeV every 10 keV
+    energydis = exp.(-energy/2e5)  # f(E) = exp(-E/β) where β = 200 keV
+    pitchangle = 0:90
+    pitchangledis = ones(length(pitchangle))
+    ee = EnergeticElectrons(energy, energydis, pitchangle, pitchangledis)
+
+    return (;patch, ee)
 end

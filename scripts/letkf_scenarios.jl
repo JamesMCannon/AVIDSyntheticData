@@ -1,8 +1,10 @@
 import AVIDSyntheticData
-using AVIDSyntheticData: common_simulation, buildAVIDpaths, buildAVIDpluspaths, resdir, resdir!
+using AVIDSyntheticData: common_simulation, buildAVIDpaths, buildAVIDpluspaths, resdir, resdir!, GaussianRegion
 using Dates, Printf, Statistics
 using Parameters, JLD2, ScatteredInterpolation, Proj
 using LMPTools
+
+using SatelliteToolboxAtmosphericModels
 
 include("truth_scenarios.jl")
 # resdir!("results")
@@ -31,16 +33,46 @@ function runandplotfullday(scenarios, paths=buildAVIDpaths, force=false)
     end
 end
 
+"""
+    runandplotfulldayepp(scenarios, letkffcn, epp, force=false; hBbB=nothing, b0=nothing)
+
+For each of `scenarios` with `epp`, apply the `letkffcn` to estimate the ionosphere and
+generate data for plotting.
+
+Optionally provide `hBbB`, a tuple with the prior standard deviation of h′ and β, and `b0`,
+the prior mean of β. Otherwise, the prior used is the estimate generated for the `background`
+scenario without EPP.
+
+See also: [runandplotfullday](@ref)
+"""
+function runandplotfulldayepp(scenarios, epp, paths=buildAVIDpaths, force=false)
+    for f in scenarios
+        s = string(f)
+        
+        scenario = s*"_"*string(epp)
+        
+        isdir(resdir(scenario)) || mkdir(resdir(scenario))
+        if :hbfcn in keys(f())
+            data = AVIDSyntheticData.waittruth(s*"_"*string(epp), f(), epp(); paths=paths())
+        else
+            data = AVIDSyntheticData.truth(s*"_"*string(epp), f(), epp(); paths=paths())
+        end        
+    end
+end
+
 
 ########
+
+#SpaceIndices.init(SpaceIndices.Celestrak)
 # Generate simulated truth observations using the following scenarios.
 #
 # NOTE: These functions use non-public code repositories. These functions cannot be run
 # as-is on general installs.
 
 # Wait and Spies and realistic daytime ionospheres
-runandplotfullday((day1, morning1, night1), buildAVIDpaths)
-runandplotfullday((day1, morning1, night1), buildAVIDpluspaths)
+#runandplotfullday((day1, morning1, night1), buildAVIDpaths)
+#runandplotfullday((day1, morning1, night1), buildAVIDpluspaths)
+#runandplotfullday((day1, ), buildAVIDpluspaths)
 # runandplotfullday((day1,), letkf1)
 
 # No EPP, realistic nighttime ionosphere
@@ -51,3 +83,19 @@ runandplotfullday((day1, morning1, night1), buildAVIDpluspaths)
 
 # Alternative nighttime prior with β = 0.9 km⁻¹
 # runandplotfullday((night1,), letkf4)
+
+#runandplotfulldayepp((day1,), eppa, buildAVIDpaths)
+#runandplotfulldayepp((day1,), eppb, buildAVIDpaths)
+#runandplotfulldayepp((day1,), eppc, buildAVIDpaths)
+#runandplotfulldayepp((day1,), eppd, buildAVIDpaths)
+
+
+for (scenario_fn, epp_fn) in [(day1, eppa), (day1, eppb), (day1, eppc), (day1, eppd)]
+    s    = string(scenario_fn) * "_" * string(epp_fn)
+    bg   = scenario_fn()
+    ep   = epp_fn()
+    AVIDSyntheticData.truth_Ne_grid(s, bg, ep)
+end
+
+# And for background (no EPP) scenarios if needed:
+# AVIDSyntheticData.truth_Ne_grid("day1_noEPP", day1())
