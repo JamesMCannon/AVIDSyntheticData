@@ -180,19 +180,23 @@ function waittruth(name, background, epp=nothing; force=false, paths=buildAVIDpa
             obsamp, obsphase = waitbatchpropagate(paths, dt, hbfcn, patch; pathstep)
         end
 
-        jldsave(obs_fname; obsamp, obsphase)
+        jldsave(obs_fname; obsamp, obsphase, components=collect(FIELDCOMPONENTS))
     else
         f = jldopen(obs_fname, "r")
         obsamp, obsphase = f["obsamp"], f["obsphase"]
     end
 
     npaths = length(paths)
-    data = KeyedArray(Array{Float64,3}(undef, 4, npaths, DATALENGTH);
-        field=[:amp, :phase, :amp_noiseless, :phase_noiseless], path=pathname.(paths), t=1:DATALENGTH)
-    data(:amp_noiseless) .= obsamp
+    ncomp  = length(FIELDCOMPONENTS)
+    data = KeyedArray(Array{Float64,4}(undef, 4, npaths, ncomp, DATALENGTH);
+        field=[:amp, :phase, :amp_noiseless, :phase_noiseless],
+        path=pathname.(paths),
+        component=collect(FIELDCOMPONENTS),
+        t=1:DATALENGTH)
+    data(:amp_noiseless)   .= obsamp     # obsamp is (npaths, ncomp); broadcasts over t
     data(:phase_noiseless) .= obsphase
-    data(:amp) .= obsamp .+ σamp.*randn(rng, npaths, DATALENGTH)
-    data(:phase) .= obsphase .+ σphase.*randn(rng, npaths, DATALENGTH)
+    data(:amp)   .= obsamp   .+ σamp.*randn(rng, npaths, ncomp, DATALENGTH)
+    data(:phase) .= obsphase .+ σphase.*randn(rng, npaths, ncomp, DATALENGTH)
 
     return data
 end
@@ -222,20 +226,21 @@ function waitsegmentediono(tx, rx, dt, hbfcn, patch=nothing; pathstep=100e3)
 
     wvg = SegmentedWaveguide(wvgs)
 
-    gs = GroundSampler(range(tx, rx), Fields.Ez)
+    gs = GroundSampler(range(tx, rx), Fields.EH)
     propagate(wvg, tx, gs)
 end
 
 function waitbatchpropagate(paths, dt, hbfcn, patch=nothing; pathstep)
-    amps = Vector{Float64}(undef, length(paths))
+    ncomp = length(FIELDCOMPONENTS)
+    amps = Matrix{Float64}(undef, length(paths), ncomp)   # (path, component)
     phases = similar(amps)
     @showprogress for i in eachindex(paths)
         tx, rx = paths[i]
         
         _, a, p = waitsegmentediono(tx, rx, dt, hbfcn, patch; pathstep)
         
-        amps[i] = a
-        phases[i] = p
+        amps[i, :]   = vec(a)   # a is 1×ncomp for a single-distance GroundSampler
+        phases[i, :] = vec(p)
     end
 
     return amps, phases
@@ -258,7 +263,6 @@ function truth(name, background, epp=nothing; force=false, paths=buildAVIDpaths(
 
     obs_fname = resdir(name*".jld2")
 
-    npaths = length(paths)
     if force || !isfile(obs_fname)
         if isnothing(epp)
             obsamp, obsphase = batchpropagate(paths, dt; elonly, pathstep)
@@ -266,19 +270,24 @@ function truth(name, background, epp=nothing; force=false, paths=buildAVIDpaths(
             @unpack patch, ee = epp
             obsamp, obsphase = batchpropagate(paths, dt, patch, ee; elonly, pathstep)
         end
-        jldsave(obs_fname; obsamp, obsphase)
+        jldsave(obs_fname; obsamp, obsphase, components=collect(FIELDCOMPONENTS))
     else
         f = jldopen(obs_fname, "r")
         obsamp, obsphase = f["obsamp"], f["obsphase"]
     end
 
     
-    data = KeyedArray(Array{Float64,3}(undef, 4, npaths, DATALENGTH);
-        field=[:amp, :phase, :amp_noiseless, :phase_noiseless], path=pathname.(paths), t=1:DATALENGTH)
-    data(:amp_noiseless) .= obsamp
+    npaths = length(paths)
+    ncomp  = length(FIELDCOMPONENTS)
+    data = KeyedArray(Array{Float64,4}(undef, 4, npaths, ncomp, DATALENGTH);
+        field=[:amp, :phase, :amp_noiseless, :phase_noiseless],
+        path=pathname.(paths),
+        component=collect(FIELDCOMPONENTS),
+        t=1:DATALENGTH)
+    data(:amp_noiseless)   .= obsamp     # obsamp is (npaths, ncomp); broadcasts over t
     data(:phase_noiseless) .= obsphase
-    data(:amp) .= obsamp .+ σamp.*randn(rng, npaths, DATALENGTH)
-    data(:phase) .= obsphase .+ σphase.*randn(rng, npaths, DATALENGTH)
+    data(:amp)   .= obsamp   .+ σamp.*randn(rng, npaths, ncomp, DATALENGTH)
+    data(:phase) .= obsphase .+ σphase.*randn(rng, npaths, ncomp, DATALENGTH)
 
     return data
 end
@@ -296,8 +305,6 @@ function segmentediono(tx, rx, gs, dt::DateTime, patch=nothing, ee=nothing; elon
     else
         wvgs = Vector{HomogeneousWaveguide{NTuple{5, Species}}}(undef, length(wpts))
     end
-
-    println("\nCalculating profiles for ", length(wpts), " waypoints from ", tx.name, " to ", rx.name)
 
     for i in eachindex(wpts)
         wpt = wpts[i]
@@ -350,20 +357,20 @@ function segmentediono(tx, rx, gs, dt::DateTime, patch=nothing, ee=nothing; elon
 end
 
 function segmentediono(tx, rx, dt::DateTime, patch=nothing, ee=nothing; elonly::Bool, pathstep=100e3)
-    gs = GroundSampler(range(tx, rx), Fields.Ez)
+    gs = GroundSampler(range(tx, rx), Fields.EH)
     segmentediono(tx, rx, gs, dt, patch, ee; elonly, pathstep)
 end
 
 function batchpropagate(paths, dt, patch=nothing, ee=nothing; elonly, pathstep)
-    amps = Vector{Float64}(undef, length(paths))
+    ncomp = length(FIELDCOMPONENTS)
+    amps = Matrix{Float64}(undef, length(paths), ncomp)   # (path, component)
     phases = similar(amps)
     @showprogress for i in eachindex(paths)
         tx, rx = paths[i]
-        
+
         _, a, p = segmentediono(tx, rx, dt, patch, ee; elonly, pathstep)
-        
-        amps[i] = a
-        phases[i] = p
+        amps[i, :]   = vec(a)   # a is 1×ncomp for a single-distance GroundSampler
+        phases[i, :] = vec(p)
     end
 
     return amps, phases

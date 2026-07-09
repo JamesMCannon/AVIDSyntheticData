@@ -25,9 +25,9 @@ function runandplotfullday(scenarios, paths=buildAVIDpaths, force=false)
         scenario = s*"_"*string(paths)
         #isdir(resdir(scenario)) || mkdir(resdir(scenario))
         if :hbfcn in keys(f())
-            data = AVIDSyntheticData.waittruth(scenario, f(); paths=paths())
+            data = AVIDSyntheticData.waittruth(scenario, f(); paths=paths(), force=force)
         else
-            data = AVIDSyntheticData.truth(scenario, f(); paths=paths())
+            data = AVIDSyntheticData.truth(scenario, f(); paths=paths(), force=force)
         end
         params() = merge(f(), (;scenario, data))
     end
@@ -53,9 +53,9 @@ function runandplotfulldayepp(scenarios, epp, paths=buildAVIDpaths, force=false)
         
         isdir(resdir(scenario)) || mkdir(resdir(scenario))
         if :hbfcn in keys(f())
-            data = AVIDSyntheticData.waittruth(s*"_"*string(epp), f(), epp(); paths=paths())
+            data = AVIDSyntheticData.waittruth(s*"_"*string(epp), f(), epp(); paths=paths(), force=force)
         else
-            data = AVIDSyntheticData.truth(s*"_"*string(epp), f(), epp(); paths=paths())
+            data = AVIDSyntheticData.truth(s*"_"*string(epp), f(), epp(); paths=paths(), force=force)
         end        
     end
 end
@@ -70,7 +70,7 @@ end
 # as-is on general installs.
 
 # Wait and Spies and realistic daytime ionospheres
-#runandplotfullday((day1, morning1, night1), buildAVIDpaths)
+runandplotfullday((day1, morning1, night1), buildAVIDpaths, true)
 #runandplotfullday((day1, morning1, night1), buildAVIDpluspaths)
 #runandplotfullday((day1, ), buildAVIDpluspaths)
 # runandplotfullday((day1,), letkf1)
@@ -89,13 +89,13 @@ end
 #runandplotfulldayepp((day1,), eppc, buildAVIDpaths)
 #runandplotfulldayepp((day1,), eppd, buildAVIDpaths)
 
-
+#=
 for (scenario_fn, epp_fn) in [(day1, eppa), (day1, eppb), (day1, eppc), (day1, eppd)]
     s    = string(scenario_fn) * "_" * string(epp_fn)
     bg   = scenario_fn()
     ep   = epp_fn()
     AVIDSyntheticData.truth_Ne_grid(s, bg, ep)
 end
-
+=#
 # And for background (no EPP) scenarios if needed:
 # AVIDSyntheticData.truth_Ne_grid("day1_noEPP", day1())

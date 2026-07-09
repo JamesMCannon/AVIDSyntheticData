@@ -20,9 +20,12 @@ resdir!(d) = isdir(d) ? RESDIR[] = d : throw(ArgumentError("$(abspath(d)) must b
 resdir!() = RESDIR[] = normpath(joinpath(@__DIR__, ".."))
 
 "LWPC sometimes fails with low β. Clip the minimum β value to forward models at MIN_BETA."
-const MIN_BETA = 0.22
+const MIN_BETA = 0.18
 "Sets size of simulated data - effectively sets the maximum number of LETKF iterations."
 const DATALENGTH = 10
+# Column order of the field matrix returned by `propagate` for Fields.EH;
+# matches EE_COMPONENTS in Samplers.jl
+const FIELDCOMPONENTS = ("Ez", "Ey", "Ex", "Hz", "Hy", "Hx")
 
 export resdir, resdir!
 
