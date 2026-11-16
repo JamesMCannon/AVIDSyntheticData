@@ -197,12 +197,13 @@ function waittruth(name, background, epp=nothing; force=false, paths=buildAVIDpa
     @unpack dt, pathstep, hbfcn, rng, σamp, σphase = background
 
     obs_fname = resdir(name*".jld2")
+    modesfile = resdir(name*"_modes.jld2")
     if force || !isfile(obs_fname)
         if isnothing(epp)
-            obsamp, obsphase = waitbatchpropagate(paths, dt, hbfcn; pathstep)
+            obsamp, obsphase = waitbatchpropagate(paths, dt, hbfcn; pathstep, modesfile)
         else
             @unpack patch = epp
-            obsamp, obsphase = waitbatchpropagate(paths, dt, hbfcn, patch; pathstep)
+            obsamp, obsphase = waitbatchpropagate(paths, dt, hbfcn, patch; pathstep, modesfile)
         end
 
         jldsave(obs_fname; obsamp, obsphase, components=collect(FIELDCOMPONENTS))
@@ -226,7 +227,7 @@ function waittruth(name, background, epp=nothing; force=false, paths=buildAVIDpa
     return data
 end
 
-function waitsegmentediono(tx, rx, dt, hbfcn, patch=nothing; pathstep=100e3)
+function waitsegmentedwaveguide(tx, rx, dt, hbfcn, patch=nothing; pathstep=100e3)
     _, wpts = pathpts(tx, rx; dist=pathstep)
     geoaz = inverse(tx.longitude, tx.latitude, rx.longitude, rx.latitude).azi
 
@@ -251,24 +252,16 @@ function waitsegmentediono(tx, rx, dt, hbfcn, patch=nothing; pathstep=100e3)
 
     wvg = SegmentedWaveguide(wvgs)
 
-    gs = GroundSampler(range(tx, rx), Fields.EH)
-    propagate(wvg, tx, gs)
+    return wvg
 end
 
-function waitbatchpropagate(paths, dt, hbfcn, patch=nothing; pathstep)
-    ncomp = length(FIELDCOMPONENTS)
-    amps = Matrix{Float64}(undef, length(paths), ncomp)   # (path, component)
-    phases = similar(amps)
-    @showprogress for i in eachindex(paths)
-        tx, rx = paths[i]
-        
-        _, a, p = waitsegmentediono(tx, rx, dt, hbfcn, patch; pathstep)
-        
-        amps[i, :]   = vec(a)   # a is 1×ncomp for a single-distance GroundSampler
-        phases[i, :] = vec(p)
-    end
+waitsegmentediono(tx, rx, dt, hbfcn, patch=nothing; pathstep=100e3) =
+    propagate(waitsegmentedwaveguide(tx, rx, dt, hbfcn, patch; pathstep), tx,
+              GroundSampler(range(tx, rx), Fields.EH))
 
-    return amps, phases
+function waitbatchpropagate(paths, dt, hbfcn, patch=nothing; pathstep, modesfile)
+    wvgs = [waitsegmentedwaveguide(tx, rx, dt, hbfcn, patch; pathstep) for (tx, rx) in paths]
+    return truthfields(paths, wvgs; modesfile)
 end
 
 """
@@ -287,13 +280,14 @@ function truth(name, background, epp=nothing; force=false, paths=buildAVIDpaths(
     @unpack dt, pathstep, elonly, rng, σamp, σphase = background
 
     obs_fname = resdir(name*".jld2")
+    modesfile = resdir(name*"_modes.jld2")
 
     if force || !isfile(obs_fname)
         if isnothing(epp)
-            obsamp, obsphase = batchpropagate(paths, dt; elonly, pathstep)
+            obsamp, obsphase = batchpropagate(paths, dt; elonly, pathstep, modesfile)
         else
             @unpack patch, ee = epp
-            obsamp, obsphase = batchpropagate(paths, dt, patch, ee; elonly, pathstep)
+            obsamp, obsphase = batchpropagate(paths, dt, patch, ee; elonly, pathstep, modesfile)
         end
         jldsave(obs_fname; obsamp, obsphase, components=collect(FIELDCOMPONENTS))
     else
@@ -317,7 +311,7 @@ function truth(name, background, epp=nothing; force=false, paths=buildAVIDpaths(
     return data
 end
 
-function segmentediono(tx, rx, gs, dt::DateTime, patch=nothing, ee=nothing; elonly::Bool, pathstep=100e3)
+function segmentedwaveguide(tx, rx, dt::DateTime, patch=nothing, ee=nothing; elonly::Bool, pathstep=100e3)
     z = 0:110
     h = z*1000
 
@@ -378,27 +372,92 @@ function segmentediono(tx, rx, gs, dt::DateTime, patch=nothing, ee=nothing; elon
 
     wvg = SegmentedWaveguide(wvgs)
 
-    propagate(wvg, tx, gs)
+    return wvg
 end
+
+segmentediono(tx, rx, gs, dt::DateTime, patch=nothing, ee=nothing; elonly::Bool, pathstep=100e3) =
+    propagate(segmentedwaveguide(tx, rx, dt, patch, ee; elonly, pathstep), tx, gs)
 
 function segmentediono(tx, rx, dt::DateTime, patch=nothing, ee=nothing; elonly::Bool, pathstep=100e3)
     gs = GroundSampler(range(tx, rx), Fields.EH)
     segmentediono(tx, rx, gs, dt, patch, ee; elonly, pathstep)
 end
 
-function batchpropagate(paths, dt, patch=nothing, ee=nothing; elonly, pathstep)
-    ncomp = length(FIELDCOMPONENTS)
-    amps = Matrix{Float64}(undef, length(paths), ncomp)   # (path, component)
-    phases = similar(amps)
-    @showprogress for i in eachindex(paths)
-        tx, rx = paths[i]
+function batchpropagate(paths, dt, patch=nothing, ee=nothing; elonly, pathstep, modesfile)
+    wvgs = [segmentedwaveguide(tx, rx, dt, patch, ee; elonly, pathstep) for (tx, rx) in paths]
+    return truthfields(paths, wvgs; modesfile)
+end
 
-        _, a, p = segmentediono(tx, rx, dt, patch, ee; elonly, pathstep)
-        amps[i, :]   = vec(a)   # a is 1×ncomp for a single-distance GroundSampler
-        phases[i, :] = vec(p)
+const FIELD_TOL = (amp=0.015, phase=0.15)  # dB, degrees
+
+"""
+    truthfields(paths, wvgs; modesfile, params=LMPParams(), alignments=(0, 1)) → (amps, phases)
+
+Search every segment once per alignment (threaded over segments), and return the receiver
+fields from the union of the root sets. Fields from each alignment are compared with the union,
+and any path and component differing by more than `FIELD_TOL` is reported. Roots, poles, pair
+checks and field differences are written to `modesfile`.
+"""
+function truthfields(paths, wvgs; modesfile, params=LMPParams(), alignments=(0, 1))
+    TruthModes.checkdmodal()
+    segs = [(i, j) for i in eachindex(wvgs) for j in eachindex(wvgs[i])]
+    regions = [TruthModes.truthregions(; alignment=a) for a in alignments]
+    tasks = [(a, k) for a in eachindex(alignments) for k in eachindex(segs)]
+    found = [Vector{Any}(undef, length(segs)) for _ in alignments]
+
+    prog = Progress(length(tasks); desc="Mode search: ")
+    Threads.@threads for t in tasks
+        a, k = t
+        i, j = segs[k]
+        me = LongwaveModePropagator.PhysicalModeEquation(paths[i][1].frequency, wvgs[i][j])
+        found[a][k] = TruthModes.searchsegment(me; regions=regions[a], params)
+        next!(prog)
+    end
+    merged = [TruthModes.mergeroots([found[a][k] for a in eachindex(alignments)]) for k in eachindex(segs)]
+
+    nc, nv = length(FIELDCOMPONENTS), length(alignments) + 1
+    amps = Array{Float64}(undef, length(paths), nc, nv)
+    phases = similar(amps)
+    prog = Progress(length(paths); desc="Fields: ")
+    Threads.@threads for i in eachindex(paths)
+        tx, rx = paths[i]
+        gs = GroundSampler(range(tx, rx), Fields.EH)
+        ks = findall(s -> first(s) == i, segs)
+        sets = [[[found[a][k].roots for k in ks] for a in eachindex(alignments)];
+                [[merged[k].roots for k in ks]]]
+        for (v, modes) in enumerate(sets)
+            _, amp, ph = TruthModes.segmentedpropagate(wvgs[i], tx, gs, modes; params)
+            amps[i, :, v] = vec(amp)
+            phases[i, :, v] = vec(ph)
+        end
+        next!(prog)
     end
 
-    return amps, phases
+    Δamp = maximum(abs.(amps[:, :, 1:end-1] .- amps[:, :, end]); dims=3)[:, :, 1]
+    Δphase = maximum(abs.(rad2deg.(rem2pi.(phases[:, :, 1:end-1] .- phases[:, :, end], RoundNearest)));
+                     dims=3)[:, :, 1]
+    for i in eachindex(paths), c in 1:nc
+        if Δamp[i, c] > FIELD_TOL.amp || Δphase[i, c] > FIELD_TOL.phase
+            @warn "Truth fields differ between alignments" path=pathname(paths[i]) component=FIELDCOMPONENTS[c] Δamp=Δamp[i, c] Δphase=Δphase[i, c]
+        end
+    end
+
+    st = reduce(vcat, (m.status for m in merged))
+    pl = reduce(vcat, ([last(x) for x in found[a][k].pairlog] for a in eachindex(alignments) for k in eachindex(segs)))
+    @info "Truth mode search" segments=length(segs) roots=length(st) status=Dict(s => count(==(s), st) for s in unique(st)) paircheck=Dict(s => count(==(s), pl) for s in unique(pl)) onlyin=sum(m.onlyin for m in merged)
+
+    jldsave(modesfile;
+        paths=pathname.(paths), segments=segs,
+        distance=[wvgs[i][j].distance for (i, j) in segs],
+        roots=[[found[a][k].roots for k in eachindex(segs)] for a in eachindex(alignments)],
+        status=[[String.(found[a][k].status) for k in eachindex(segs)] for a in eachindex(alignments)],
+        poles=[[found[a][k].poles for k in eachindex(segs)] for a in eachindex(alignments)],
+        pairlog=[[[(p, String(s)) for (p, s) in found[a][k].pairlog] for k in eachindex(segs)] for a in eachindex(alignments)],
+        mergedroots=[m.roots for m in merged], mergedstatus=[String.(m.status) for m in merged],
+        onlyin=[m.onlyin for m in merged],
+        amps, phases, Δamp, Δphase, components=collect(FIELDCOMPONENTS), alignments=collect(alignments))
+
+    return amps[:, :, end], phases[:, :, end]
 end
 
 """

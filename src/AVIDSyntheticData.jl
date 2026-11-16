@@ -33,6 +33,7 @@ export resdir, resdir!
 reset_rng() = StableRNG(1234)
 reset_rng(seed) = StableRNG(seed)
 
+include("truthmodes.jl")
 include("common.jl")
 
 end  # module
