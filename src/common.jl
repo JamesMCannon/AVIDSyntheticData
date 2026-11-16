@@ -46,7 +46,7 @@ Return a vector of `(Transmitter, Receiver)` propagation paths from the Array fo
 """
 function buildAVIDpaths()
     transmitters = [
-        Transmitter{VerticalDipole}(TRANSMITTER[:NLK].name, TRANSMITTER[:NLK].latitude, TRANSMITTER[:NLK].longitude, TRANSMITTER[:NLK].antenna, TRANSMITTER[:NLK].frequency,240e3),    
+        Transmitter{VerticalDipole}(TRANSMITTER[:NLK].name, 48.20328, −121.91567, TRANSMITTER[:NLK].antenna, TRANSMITTER[:NLK].frequency,240e3),    
         Transmitter{VerticalDipole}(TRANSMITTER[:NML].name, TRANSMITTER[:NML].latitude, TRANSMITTER[:NML].longitude, TRANSMITTER[:NML].antenna, TRANSMITTER[:NML].frequency, 235e3)
     ]
     receivers = [
@@ -74,7 +74,7 @@ Return a vector of `(Transmitter, Receiver)` propagation paths from the Array fo
 """
 function buildreducedAVIDpaths()
     transmitters = [
-        Transmitter{VerticalDipole}(TRANSMITTER[:NLK].name, TRANSMITTER[:NLK].latitude, TRANSMITTER[:NLK].longitude, TRANSMITTER[:NLK].antenna, TRANSMITTER[:NLK].frequency,240e3),    
+        Transmitter{VerticalDipole}(TRANSMITTER[:NLK].name, 48.20328, −121.91567, TRANSMITTER[:NLK].antenna, TRANSMITTER[:NLK].frequency,240e3),     
         Transmitter{VerticalDipole}(TRANSMITTER[:NML].name, TRANSMITTER[:NML].latitude, TRANSMITTER[:NML].longitude, TRANSMITTER[:NML].antenna, TRANSMITTER[:NML].frequency, 235e3)
     ]
     receivers = [
@@ -99,7 +99,7 @@ Return a vector of `(Transmitter, Receiver)` propagation paths from AVID includi
 """
 function buildAVIDpluspaths()
     transmitters = [
-        Transmitter{VerticalDipole}(TRANSMITTER[:NLK].name, TRANSMITTER[:NLK].latitude, TRANSMITTER[:NLK].longitude, TRANSMITTER[:NLK].antenna, TRANSMITTER[:NLK].frequency,240e3),    
+        Transmitter{VerticalDipole}(TRANSMITTER[:NLK].name, 48.20328, −121.91567, TRANSMITTER[:NLK].antenna, TRANSMITTER[:NLK].frequency,240e3),    
         Transmitter{VerticalDipole}(TRANSMITTER[:NML].name, TRANSMITTER[:NML].latitude, TRANSMITTER[:NML].longitude, TRANSMITTER[:NML].antenna, TRANSMITTER[:NML].frequency, 235e3)
     ]
     receivers = [
