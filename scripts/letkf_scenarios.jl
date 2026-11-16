@@ -1,5 +1,5 @@
 import AVIDSyntheticData
-using AVIDSyntheticData: common_simulation, buildAVIDpaths, buildAVIDpluspaths, resdir, resdir!, GaussianRegion
+using AVIDSyntheticData: common_simulation, buildreducedAVIDpaths, buildAVIDpaths, buildAVIDpluspaths, resdir, resdir!, GaussianRegion
 using Dates, Printf, Statistics
 using Parameters, JLD2, ScatteredInterpolation, Proj
 using LMPTools
@@ -70,7 +70,8 @@ end
 # as-is on general installs.
 
 # Wait and Spies and realistic daytime ionospheres
-runandplotfullday((day1, morning1, night1), buildAVIDpaths, true)
+runandplotfullday((day1, morning1, night1), buildreducedAVIDpaths, true)
+#runandplotfullday((day1, morning1, night1), buildAVIDpaths, true)
 #runandplotfullday((day1, morning1, night1), buildAVIDpluspaths)
 #runandplotfullday((day1, ), buildAVIDpluspaths)
 # runandplotfullday((day1,), letkf1)
