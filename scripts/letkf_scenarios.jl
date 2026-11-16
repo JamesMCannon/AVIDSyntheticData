@@ -8,7 +8,7 @@ using SatelliteToolboxAtmosphericModels
 
 include("truth_scenarios.jl")
 # resdir!("results")
-resdir!(joinpath(pkgdir(AVIDSyntheticData), "scripts", "results-v0.3"))
+resdir!(joinpath(pkgdir(AVIDSyntheticData), "scripts", "results-v0.4"))
 
 """
     runandplotfullday(scenarios, letkffcn, force=false)

@@ -20,3 +20,5 @@ docs/site/
 *.png
 *.jld2
 *.csv
+
+scratch.jl

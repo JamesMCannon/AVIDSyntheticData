@@ -18,6 +18,24 @@ const ROOT_REMAX = 89.9    # accepted roots, degrees (as in AVIDModes.TiledMesh)
 const POLISHED = (:polished, :pair)
 const PAIR_RADII = (1e-4, 3e-4, 1e-3, 3e-3)
 
+const SOURCES = (:searchregion, :polish, :windingroot, :pairroot, :circle, :segmentedpropagate)
+
+"Count warnings by first message line and by the TruthModes functions on the stack, instead of printing them."
+struct WarnLogger <: AbstractLogger
+    counts::Dict{String,Int}
+end
+WarnLogger() = WarnLogger(Dict{String,Int}())
+Logging.min_enabled_level(::WarnLogger) = Logging.Warn
+Logging.shouldlog(::WarnLogger, args...) = true
+Logging.catch_exceptions(::WarnLogger) = true
+function Logging.handle_message(l::WarnLogger, level, message, args...; kw...)
+    chain = [string(f.func) for f in stacktrace() if f.func in SOURCES]
+    src = isempty(chain) ? "other" : join(unique(chain), " < ")
+    key = src * ": " * first(split(string(message), '\n'))
+    l.counts[key] = get(l.counts, key, 0) + 1
+    return nothing
+end
+
 struct SearchRegion
     re::Tuple{Float64,Float64}
     im::Tuple{Float64,Float64}
@@ -107,7 +125,7 @@ function searchregion(me, r::SearchRegion; params, tol)
 end
 
 tightparams(params) =
-    LMPParams(params; integrationparams=LMP.IntegrationParams(solver=LMP.Vern7(), tolerance=1e-9))
+    LMPParams(params; integrationparams=LMP.IntegrationParams(params.integrationparams; solver=LMP.Vern7(), tolerance=1e-9))
 
 "Damped Newton: a step is accepted only if it reduces |F|, otherwise it is halved."
 function polish(me, θ0; params, maxit=20, xtol=1e-8, maxstep=5e-4)

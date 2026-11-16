@@ -4,6 +4,7 @@ using Dates, DelimitedFiles, LinearAlgebra
 using StableRNGs, Parameters, Distributions, JLD2
 using AxisKeys, ProgressMeter, Interpolations
 using Proj, Contour, GeoStats, ScatteredInterpolation
+using Logging
 using LongwaveModePropagator
 using LongwaveModePropagator: QE, ME, waitsparameter
 

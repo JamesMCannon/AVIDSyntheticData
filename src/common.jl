@@ -390,6 +390,10 @@ end
 
 const FIELD_TOL = (amp=0.015, phase=0.15)  # dB, degrees
 
+const TRUTH_PARAMS = LMPParams(
+    integrationparams=IntegrationParams(maxiters=1_000_000),
+    wavefieldintegrationparams=IntegrationParams(solver=LongwaveModePropagator.Tsit5(), tolerance=1e-6, maxiters=1_000_000))
+
 """
     truthfields(paths, wvgs; modesfile, params=LMPParams(), alignments=(0, 1)) → (amps, phases)
 
@@ -400,18 +404,29 @@ checks and field differences are written to `modesfile`.
 """
 function truthfields(paths, wvgs; modesfile, params=LMPParams(), alignments=(0, 1))
     TruthModes.checkdmodal()
-    segs = [(i, j) for i in eachindex(wvgs) for j in eachindex(wvgs[i])]
+    segs = [(i, j) for i in eachindex(wvgs) for j in 1:length(wvgs[i])]
     regions = [TruthModes.truthregions(; alignment=a) for a in alignments]
     tasks = [(a, k) for a in eachindex(alignments) for k in eachindex(segs)]
     found = [Vector{Any}(undef, length(segs)) for _ in alignments]
+    seconds = [zeros(length(segs)) for _ in alignments]
+    warnings = [[Dict{String,Int}() for _ in segs] for _ in alignments]
 
     prog = Progress(length(tasks); desc="Mode search: ")
     Threads.@threads for t in tasks
         a, k = t
         i, j = segs[k]
         me = LongwaveModePropagator.PhysicalModeEquation(paths[i][1].frequency, wvgs[i][j])
-        found[a][k] = TruthModes.searchsegment(me; regions=regions[a], params)
+        logger = TruthModes.WarnLogger()
+        t0 = time()
+        found[a][k] = with_logger(logger) do
+            TruthModes.searchsegment(me; regions=regions[a], params)
+        end
+        seconds[a][k] = time() - t0
+        warnings[a][k] = logger.counts
         next!(prog)
+    end
+    for a in eachindex(alignments), k in eachindex(segs)
+        isempty(warnings[a][k]) || @warn "Warnings during mode search" path=pathname(paths[segs[k][1]]) segment=segs[k][2] alignment=alignments[a] seconds=round(seconds[a][k]; digits=1) counts=warnings[a][k]
     end
     merged = [TruthModes.mergeroots([found[a][k] for a in eachindex(alignments)]) for k in eachindex(segs)]
 
@@ -419,18 +434,27 @@ function truthfields(paths, wvgs; modesfile, params=LMPParams(), alignments=(0, 
     amps = Array{Float64}(undef, length(paths), nc, nv)
     phases = similar(amps)
     prog = Progress(length(paths); desc="Fields: ")
+    fieldwarnings = [Dict{String,Int}() for _ in paths]
+    prog = Progress(length(paths); desc="Fields: ")
     Threads.@threads for i in eachindex(paths)
         tx, rx = paths[i]
         gs = GroundSampler(range(tx, rx), Fields.EH)
         ks = findall(s -> first(s) == i, segs)
         sets = [[[found[a][k].roots for k in ks] for a in eachindex(alignments)];
                 [[merged[k].roots for k in ks]]]
-        for (v, modes) in enumerate(sets)
-            _, amp, ph = TruthModes.segmentedpropagate(wvgs[i], tx, gs, modes; params)
-            amps[i, :, v] = vec(amp)
-            phases[i, :, v] = vec(ph)
+        logger = TruthModes.WarnLogger()
+        with_logger(logger) do
+            for (v, modes) in enumerate(sets)
+                _, amp, ph = TruthModes.segmentedpropagate(wvgs[i], tx, gs, modes; params)
+                amps[i, :, v] = vec(amp)
+                phases[i, :, v] = vec(ph)
+            end
         end
+        fieldwarnings[i] = logger.counts
         next!(prog)
+    end
+    for i in eachindex(paths)
+        isempty(fieldwarnings[i]) || @warn "Warnings during field sum" path=pathname(paths[i]) counts=fieldwarnings[i]
     end
 
     Δamp = maximum(abs.(amps[:, :, 1:end-1] .- amps[:, :, end]); dims=3)[:, :, 1]
@@ -455,6 +479,7 @@ function truthfields(paths, wvgs; modesfile, params=LMPParams(), alignments=(0, 
         pairlog=[[[(p, String(s)) for (p, s) in found[a][k].pairlog] for k in eachindex(segs)] for a in eachindex(alignments)],
         mergedroots=[m.roots for m in merged], mergedstatus=[String.(m.status) for m in merged],
         onlyin=[m.onlyin for m in merged],
+        seconds, warnings, fieldwarnings,
         amps, phases, Δamp, Δphase, components=collect(FIELDCOMPONENTS), alignments=collect(alignments))
 
     return amps[:, :, end], phases[:, :, end]

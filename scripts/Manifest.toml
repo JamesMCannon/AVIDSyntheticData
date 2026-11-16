@@ -2,7 +2,7 @@
 
 julia_version = "1.10.10"
 manifest_format = "2.0"
-project_hash = "e16cf678dd161856eba2a6bba3243c2eaf7ecdb2"
+project_hash = "bceed3159f9208c596e923c34cecbb0e0695326f"
 
 [[deps.ADTypes]]
 deps = ["PrecompileTools"]
@@ -23,7 +23,7 @@ uuid = "14f7f29c-3bd6-536c-9a0b-7339e30b5a3e"
 version = "0.5.4"
 
 [[deps.AVIDSyntheticData]]
-deps = ["AxisKeys", "Contour", "Dates", "DelimitedFiles", "Distributions", "EPPIonization", "FaradayInternationalReferenceIonosphere", "GPI", "GeoStats", "GeoTables", "GeographicLib", "Interpolations", "JLD2", "LMPTools", "LinearAlgebra", "LongwaveModePropagator", "Parameters", "ProgressMeter", "Proj", "SatelliteToolboxAtmosphericModels", "ScatteredInterpolation", "StableRNGs", "TableTransforms"]
+deps = ["AxisKeys", "Contour", "Dates", "DelimitedFiles", "Distributions", "EPPIonization", "FaradayInternationalReferenceIonosphere", "GPI", "GeoStats", "GeoTables", "GeographicLib", "Interpolations", "JLD2", "LMPTools", "LinearAlgebra", "Logging", "LongwaveModePropagator", "Parameters", "ProgressMeter", "Proj", "Random", "SatelliteToolboxAtmosphericModels", "ScatteredInterpolation", "StableRNGs", "TableTransforms"]
 path = ".."
 uuid = "3cc4ccaa-8a83-45c0-9083-185285d19638"
 version = "0.0.3"
