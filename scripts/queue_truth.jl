@@ -16,13 +16,14 @@ function scenariofn(name)
 end
 
 """
-    parserun(spec; minflux=0.0) → TruthRun
+    parserun(spec; minflux=0.0, negrid_background=false) → TruthRun
 
 Run from `scenario:epp:pathset:ramp` (`epp` = `none` for a background run), named as `truth`
 names its output. A single-sample EPP run perturbs every segment (minflux = -Inf), as
-`batchpropagate` does.
+`batchpropagate` does. EPP runs include the Ne grid; background runs only with
+`negrid_background`.
 """
-function parserun(spec; minflux=0.0)
+function parserun(spec; minflux=0.0, negrid_background=false)
     scenario, eppname, pathset, ramp = split(spec, ':')
     background = scenariofn(scenario)()
     :hbfcn in keys(background) && error("$spec: Wait scenarios are not supported by the queue")
@@ -33,20 +34,21 @@ function parserun(spec; minflux=0.0)
     if eppname == "none"
         isramp && error("$spec: a ramp needs an EPP scenario")
         return ASD.TruthRun(scenario * "_" * String(nameof(buildpaths)), scenario, background, "", nothing,
-                            buildpaths(), [0], nothing, -Inf)
+                            buildpaths(), [0], nothing, -Inf, negrid_background)
     end
     name = scenario * "_" * eppname * (pathset == "AVID" ? "" : "_" * pathset) * (isramp ? "_ramp" : "")
     epp = scenariofn(eppname)()
     return isramp ?
         ASD.TruthRun(name, scenario, background, eppname, epp, buildpaths(), collect(1:ASD.DATALENGTH),
-                     ASD.linearramp, minflux) :
-        ASD.TruthRun(name, scenario, background, eppname, epp, buildpaths(), [0], nothing, -Inf)
+                     ASD.linearramp, minflux, true) :
+        ASD.TruthRun(name, scenario, background, eppname, epp, buildpaths(), [0], nothing, -Inf, true)
 end
 
 resultsdir = mkpath(ENV["RESULTS_DIR"])
 ASD.resdir!(resultsdir)
 dir = ENV["JOB_DIR"]
-runs = [parserun(s; minflux=parse(Float64, get(ENV, "MINFLUX", "0.0"))) for s in split(ENV["RUNS"])]
+runs = [parserun(s; minflux=parse(Float64, get(ENV, "MINFLUX", "0.0")),
+                 negrid_background=parse(Bool, get(ENV, "NEGRID_BACKGROUND", "false"))) for s in split(ENV["RUNS"])]
 step = get(ENV, "JOB_STEP", "run")
 
 if step == "run"

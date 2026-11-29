@@ -16,6 +16,7 @@ struct TruthRun
     ts::Vector{Int}          # [0] for a single sample, 1:DATALENGTH for a ramp
     ramp::Union{Nothing,Function}
     minflux::Float64
+    negrid::Bool             # also compute the truth Ne grid
 end
 
 runscale(r::TruthRun, t) = t == 0 ? 1.0 : r.ramp(t)
@@ -35,6 +36,18 @@ function pathgeometry(tx, rx, pathstep)
         end
     end
 end
+
+const NEGRID = Ref{Any}(nothing)
+negrid() = lock(PROFILE_LOCK) do
+    isnothing(NEGRID[]) && (NEGRID[] = negridpoints())
+    NEGRID[]
+end
+
+"Flux scales and minimum flux of run `r`'s Ne grid, as `truth_Ne_grid` sets them."
+nescales(r::TruthRun) = isnothing(r.ramp) ? ([1.0], -Inf) : (r.ramp.(1:DATALENGTH), r.minflux)
+
+nekey(r::TruthRun, ix) = "$(r.scenario)~$(isnothing(r.epp) ? "bg" : r.eppname)~" *
+    "$(isnothing(r.ramp) ? "single" : "ramp")~mf$(last(nescales(r)))~ne~x$(ix)"
 
 """
     pathkeys(r, t, tx, rx; alignments=(0, 1)) → (seg, fieldkey, tags)
@@ -56,28 +69,35 @@ end
 
 struct QueueItem
     key::String
-    kind::Symbol             # :search or :field
+    kind::Symbol             # :search, :negrid or :field
     run::Int                 # first run that uses the item
     t::Int
-    path::Int
-    segment::Int             # 0 for :field
-    alignment::Int           # -1 for :field
+    path::Int                # path index, or grid column for :negrid
+    segment::Int             # 0 unless :search
+    alignment::Int           # -1 unless :search
     deps::Vector{String}     # search keys a :field item needs
 end
 
-"Distinct items of `runs`, search items in run order followed by field items."
+"Distinct items of `runs`: search items in run order, then Ne grid columns, then field items."
 function queueitems(runs; alignments=(0, 1))
-    search, fields = QueueItem[], QueueItem[]
+    search, negrids, fields = QueueItem[], QueueItem[], QueueItem[]
     seen = Set{String}()
-    for (ri, r) in enumerate(runs), t in r.ts, (pi, (tx, rx)) in enumerate(r.paths)
-        seg, fkey, _ = pathkeys(r, t, tx, rx; alignments)
-        for j in axes(seg, 1), (ai, a) in enumerate(alignments)
-            k = seg[j, ai]
-            k in seen || (push!(seen, k); push!(search, QueueItem(k, :search, ri, t, pi, j, a, String[])))
+    for (ri, r) in enumerate(runs)
+        for t in r.ts, (pi, (tx, rx)) in enumerate(r.paths)
+            seg, fkey, _ = pathkeys(r, t, tx, rx; alignments)
+            for j in axes(seg, 1), (ai, a) in enumerate(alignments)
+                k = seg[j, ai]
+                k in seen || (push!(seen, k); push!(search, QueueItem(k, :search, ri, t, pi, j, a, String[])))
+            end
+            fkey in seen || (push!(seen, fkey); push!(fields, QueueItem(fkey, :field, ri, t, pi, 0, -1, vec(seg))))
         end
-        fkey in seen || (push!(seen, fkey); push!(fields, QueueItem(fkey, :field, ri, t, pi, 0, -1, vec(seg))))
+        r.negrid || continue
+        for ix in eachindex(negrid()[1])
+            k = nekey(r, ix)
+            k in seen || (push!(seen, k); push!(negrids, QueueItem(k, :negrid, ri, 0, ix, 0, -1, String[])))
+        end
     end
-    return [search; fields]
+    return [search; negrids; fields]
 end
 
 readresult(claims, key) = open(deserialize, joinpath(claims, key, "result.jls"))
@@ -113,6 +133,22 @@ function runfield(item, runs, claims, params; alignments=(0, 1))
     return (; amps, phases, warnings, seconds=time() - t0)
 end
 
+function runnegrid(item, runs)
+    r = runs[item.run]
+    _, y_grid, lola = negrid()
+    ny = length(y_grid)
+    scales, mf = nescales(r)
+    t0 = time()
+    ne = Array{Float64}(undef, ny, length(NE_Z), length(scales))
+    for iy in 1:ny
+        lon, lat = lola[(item.path - 1)*ny + iy]
+        ne[iy, :, :] = lock(PROFILE_LOCK) do
+            neprofiles(lon, lat, r.background.dt, patchof(r), eeof(r), scales, mf)
+        end
+    end
+    return (; ne, seconds=time() - t0)
+end
+
 mutable struct QueueState
     const items::Vector{QueueItem}
     const claims::String
@@ -128,6 +164,7 @@ mutable struct QueueState
     lastclaim::Float64
     lastsweep::Float64
     lastscan::Float64
+    nerunning::Int
 end
 
 isdone!(s::QueueState, k) = k in s.done || (isfile(joinpath(s.claims, k, "done")) && (push!(s.done, k); true))
@@ -160,11 +197,13 @@ function nextitem!(s::QueueState)
             isfile(joinpath(d, "failed")) && (push!(s.failed, k); continue)
             pending = true
             isdir(d) && continue
+            item.kind === :negrid && s.nerunning > 0 && continue
             if item.kind === :field
                 any(x -> x in s.failed || isfile(joinpath(s.claims, x, "failed")), item.deps) && (push!(s.failed, k); continue)
                 all(x -> isdone!(s, x), item.deps) || continue
             end
             claim!(d, s.task, s.jobid) || continue
+            item.kind === :negrid && (s.nerunning += 1)
             s.lastclaim = time()
             return item
         end
@@ -201,7 +240,9 @@ function runitem!(s::QueueState, item, runs, params)
     d = joinpath(s.claims, item.key)
     t0 = time()
     try
-        result = item.kind === :search ? runsearch(item, runs, params) : runfield(item, runs, s.claims, params)
+        result = item.kind === :search ? runsearch(item, runs, params) :
+                 item.kind === :field  ? runfield(item, runs, s.claims, params) :
+                                         runnegrid(item, runs)
         mkpath(d)
         tmp = joinpath(d, "result.jls." * s.task)
         open(io -> serialize(io, result), tmp, "w")
@@ -218,6 +259,7 @@ function runitem!(s::QueueState, item, runs, params)
     end
     elapsed = time() - t0
     lock(s.lock) do
+        item.kind === :negrid && (s.nerunning -= 1)
         s.longest = s.measured ? max(s.longest, 1.25elapsed) : 1.25elapsed
         s.measured = true
     end
@@ -247,7 +289,7 @@ function queueworker(runs, dir; task, jobid, target_hours, idle_minutes=20.0, it
     items = queueitems(runs)
     now = time()
     s = QueueState(items, mkpath(joinpath(dir, "claims")), task, jobid, now + 3600target_hours, ReentrantLock(),
-                   Set{String}(), Set{String}(), 1, 3600item_hours, false, now, 0.0, 0.0)
+                   Set{String}(), Set{String}(), 1, 3600item_hours, false, now, 0.0, 0.0, 0)
     @info "Truth queue worker" task jobid items=length(items) threads=Threads.nthreads() target_hours
     outcomes = fetch.([Threads.@spawn consume!(s, runs, params, 60idle_minutes) for _ in 1:Threads.nthreads()])
     @info "Truth queue worker finished" task outcomes
@@ -260,7 +302,7 @@ function queuestatus(runs, dir)
     claims = joinpath(dir, "claims")
     state(k) = isfile(joinpath(claims, k, "done")) ? :done : isfile(joinpath(claims, k, "failed")) ? :failed :
                isdir(joinpath(claims, k)) ? :claimed : :open
-    for kind in (:search, :field)
+    for kind in (:search, :negrid, :field)
         ks = [it.key for it in items if it.kind === kind]
         st = state.(ks)
         @info "Truth queue" kind items=length(ks) done=count(==(:done), st) claimed=count(==(:claimed), st) failed=count(==(:failed), st) open=count(==(:open), st)
@@ -271,11 +313,27 @@ function queuestatus(runs, dir)
     end
 end
 
+"Write run `r`'s Ne grid, as `truth_Ne_grid` writes it, from its column results in `claims`."
+function writenegrid(r::TruthRun, claims)
+    x_grid, y_grid, lola = negrid()
+    nx, ny = length(x_grid), length(y_grid)
+    scales, _ = nescales(r)
+    Ne_flat = Array{Float64}(undef, nx*ny, length(NE_Z), length(scales))
+    for ix in 1:nx
+        Ne_flat[(ix - 1)*ny .+ (1:ny), :, :] = readresult(claims, nekey(r, ix)).ne
+    end
+    Ne_grid = reshape(Ne_flat, ny, nx, length(NE_Z), length(scales))
+    isnothing(r.ramp) && (Ne_grid = dropdims(Ne_grid; dims=4))
+    jldsave(resdir(r.name * "_Ne_grid.jld2"); x_grid=collect(x_grid), y_grid=collect(y_grid),
+            z_km=collect(NE_Z), Ne_grid, lola, scales)
+end
+
 """
     assembletruth(runs, dir; alignments=(0, 1)) → incomplete
 
-Write each run's modes files and observation file, in the formats `truth` writes, from the
-results in `<dir>/claims`. Runs with any item not done are skipped and returned by name.
+Write each run's modes files, observation file and (if requested) Ne grid, in the formats `truth`
+and `truth_Ne_grid` write, from the results in `<dir>/claims`. Outputs with any item not done are
+skipped and returned by name.
 """
 function assembletruth(runs, dir; alignments=(0, 1))
     claims = joinpath(dir, "claims")
@@ -283,6 +341,18 @@ function assembletruth(runs, dir; alignments=(0, 1))
     nc, nv = length(FIELDCOMPONENTS), length(alignments) + 1
     incomplete = String[]
     for r in runs
+        if r.negrid
+            nekeys = [nekey(r, ix) for ix in eachindex(negrid()[1])]
+            nmissing = count(!isdone, nekeys)
+            if nmissing > 0
+                @warn "Ne grid incomplete, not written" r.name nmissing
+                push!(incomplete, r.name * " (Ne grid)")
+            else
+                writenegrid(r, claims)
+                @info "Ne grid written" r.name
+            end
+        end
+
         layout = [[pathkeys(r, t, tx, rx; alignments) for (tx, rx) in r.paths] for t in r.ts]
         allkeys = [k for L in layout for (seg, fkey, _) in L for k in [vec(seg); fkey]]
         nmissing = count(!isdone, allkeys)

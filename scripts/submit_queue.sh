@@ -8,6 +8,7 @@ mkdir -p "$JOB_DIR"
 [ -e "$JOB_DIR/settings.env" ] || cat > "$JOB_DIR/settings.env" <<'EOF'
 export RUNS="day1:none:AVID:false morning1:none:AVID:false night1:none:AVID:false day1:none:reducedAVID:false morning1:none:reducedAVID:false night1:none:reducedAVID:false day1:eppa:AVID:true day1:eppb:AVID:true day1:eppc:AVID:true day1:eppd:AVID:true"
 export MINFLUX=0.0
+export NEGRID_BACKGROUND=false
 export ITEM_HOURS=0.5
 export RESULTS_DIR=/projects/jaca8590/Julia/AVIDSyntheticData/scripts/results-v0.5
 EOF

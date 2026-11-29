@@ -656,24 +656,56 @@ function truthfields(paths, wvgs; modesfile, params=LMPParams(), alignments=(0, 
                      amps, phases; seconds, warnings, fieldwarnings, reused, alignments, extra)
     return a, p, found
 end
+const NE_Z = 0:110   # km
+
+"Ne grid of `truth_Ne_grid`: `(x_grid, y_grid, lola)`, with `lola` (lon, lat) per point, y fastest."
+function negridpoints()
+    @unpack modelproj, west, east, south, north = common_simulation()
+    x_grid, y_grid = build_xygrid(west, east, south, north, wgs84(), modelproj; dr=50e3)
+    trans_back = Proj.Transformation(modelproj, wgs84())
+    xy_dense = densify(x_grid, y_grid)
+    lola = [trans_back(xy_dense[1, i], xy_dense[2, i]) for i in axes(xy_dense, 2)]
+    return x_grid, y_grid, lola
+end
 
 """
-    truth_Ne_grid(name, background, epp=nothing; force=false)
+    neprofiles(lon, lat, dt, patch, ee, scales, mf) → Ne
 
-Compute electron density Ne [m⁻³] vs altitude at every point of the LETKF state grid
-and save to a JLD2 file.
+Electron density [m⁻³] at `NE_Z` (altitude × scale) for each EPP flux scale in `scales`; the
+EPP profile is used where the scaled flux exceeds `mf`. NaN outside the simulation bounds.
+"""
+function neprofiles(lon, lat, dt, patch, ee, scales, mf)
+    @unpack west, east, south, north = common_simulation()
+    Ne = fill(NaN, length(NE_Z), length(scales))
+    (lon < west || lon > east || lat < south || lat > north) && return Ne
+    for (s, scale) in enumerate(scales)
+        flux = isnothing(patch) ? 0.0 : scale*patch(lon, lat)
+        if !isnothing(patch) && !isnothing(ee) && flux > mf
+            try
+                _, perturbed = chargeprofiles(flux, lat, lon, ee, NE_Z, dt)
+                Ne[:, s] = perturbed[:, 1]
+            catch e
+                @warn "chargeprofiles (EPP) failed at ($lat, $lon), using background" exception=e
+                Ne[:, s] = chargeprofiles(lat, lon, NE_Z, dt)[:, 1]
+            end
+        else
+            Ne[:, s] = chargeprofiles(lat, lon, NE_Z, dt)[:, 1]
+        end
+    end
+    return Ne
+end
 
-The grid matches the one built in `init_params()`:
-  - same geographic bounds from `common_simulation()`
-  - same `dr = 300e3` m spacing
-  - same `esri_102010` projection
+"""
+    truth_Ne_grid(name, background, epp=nothing; force=false, ramp=nothing, minflux=0.0)
 
-The saved file contains:
-  - `x_grid` :: StepRangeLen   — projected x coordinates (m)
-  - `y_grid` :: StepRangeLen   — projected y coordinates (m)
-  - `z_km`   :: Vector{Int}    — altitude levels 0:110 km
-  - `Ne_grid` :: Array{Float64,3} — size (ny, nx, nz), Ne in m⁻³
-  - `lola`   :: Vector{Tuple}  — (lon, lat) for each flattened grid point (y-fastest)
+Compute electron density Ne [m⁻³] vs altitude at every point of a 50 km grid in the
+`esri_102010` projection over the `common_simulation()` bounds and save it to
+`<name>[_ramp]_Ne_grid.jld2` with:
+  - `x_grid`, `y_grid` — projected coordinates (m)
+  - `z_km` — altitudes 0:110 km
+  - `Ne_grid` — (ny, nx, nz), or (ny, nx, nz, t) with `ramp`; NaN outside the bounds
+  - `lola` — (lon, lat) of each flattened grid point (y fastest)
+  - `scales` — EPP flux scale of each sample
 """
 function truth_Ne_grid(name, background, epp=nothing; force=false, ramp=nothing, minflux=0.0)
     isnothing(ramp) || isnothing(epp) || (name *= "_ramp")
@@ -683,61 +715,20 @@ function truth_Ne_grid(name, background, epp=nothing; force=false, ramp=nothing,
     end
 
     @unpack dt = background
-    @unpack modelproj, west, east, south, north = common_simulation()
-
-    # Replicate the exact LETKF grid (must match init_params dr=300e3)
-    dr = 50e3
-    println("Building grid with dr = $dr m spacing...")
-    x_grid, y_grid = build_xygrid(west, east, south, north, wgs84(), modelproj; dr)
-
-    # All grid points → lon/lat.  densify iterates x outer, y inner → y-fastest layout.
-    trans_back = Proj.Transformation(modelproj, wgs84())
-    xy_dense = densify(x_grid, y_grid)          # 2 × (nx*ny)
-    lola = [trans_back(xy_dense[1,i], xy_dense[2,i]) for i in axes(xy_dense, 2)]
-
-    z = 0:110          # altitude grid in km, same as segmentediono
-    nz = length(z)
-    npts = length(lola)
+    x_grid, y_grid, lola = negridpoints()
     nx, ny = length(x_grid), length(y_grid)
-
     scales = isnothing(ramp) ? [1.0] : ramp.(1:DATALENGTH)
     mf = isnothing(ramp) ? -Inf : minflux
-    Ne_flat = Array{Float64}(undef, npts, nz, length(scales))
-
     patch = isnothing(epp) ? nothing : epp.patch
-    ee    = isnothing(epp) ? nothing : epp.ee
+    ee = isnothing(epp) ? nothing : epp.ee
 
+    Ne_flat = Array{Float64}(undef, length(lola), length(NE_Z), length(scales))
     @showprogress "Ne grid" for i in eachindex(lola)
-        lon, lat = lola[i]
-
-        if lon < west || lon > east || lat < south || lat > north
-            Ne_flat[i, :, :] .= NaN
-            continue
-        end
-
-        for (s, scale) in enumerate(scales)
-            flux = isnothing(patch) ? 0.0 : scale*patch(lon, lat)
-            if !isnothing(patch) && !isnothing(ee) && flux > mf
-                try
-                    _, perturbed = chargeprofiles(flux, lat, lon, ee, z, dt)
-                    Ne_flat[i, :, s] = perturbed[:, 1]
-                catch e
-                    @warn "chargeprofiles (EPP) failed at ($lat, $lon), using background" exception=e
-                    Ne_flat[i, :, s] = chargeprofiles(lat, lon, z, dt)[:, 1]
-                end
-            else
-                Ne_flat[i, :, s] = chargeprofiles(lat, lon, z, dt)[:, 1]
-            end
-        end
+        Ne_flat[i, :, :] = neprofiles(lola[i]..., dt, patch, ee, scales, mf)
     end
 
-    # Reshape: densify is x-outer/y-inner → linear index has y varying fastest
-    # → reshape to (ny, nx, nz) so Ne_grid[iy, ix, iz] indexes naturally
-    Ne_grid = reshape(Ne_flat, ny, nx, nz, length(scales))
+    Ne_grid = reshape(Ne_flat, ny, nx, length(NE_Z), length(scales))
     isnothing(ramp) && (Ne_grid = dropdims(Ne_grid; dims=4))
-
-    jldsave(fname; x_grid=collect(x_grid), y_grid=collect(y_grid),
-                   z_km=collect(z), Ne_grid, lola, scales)
-
-    return x_grid, y_grid, z, Ne_grid
+    jldsave(fname; x_grid=collect(x_grid), y_grid=collect(y_grid), z_km=collect(NE_Z), Ne_grid, lola, scales)
+    return x_grid, y_grid, NE_Z, Ne_grid
 end
