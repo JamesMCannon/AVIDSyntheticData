@@ -19,7 +19,7 @@ export JULIA_CPU_TARGET="generic;skylake-avx512,clone_all;znver2,clone_all"
 export JULIA_NUM_PRECOMPILE_TASKS=$SLURM_CPUS_PER_TASK
 export OPENBLAS_NUM_THREADS=1
 
-PKGDIR="/projects/jaca8590/Julia/AVIDSyntheticData"
+PKGDIR="/projects/jaca8590/Julia/AVID_Synthetic/AVIDSyntheticData"
 JULIA="/projects/jaca8590/software/julia-1.10.10/bin/julia"
 
 echo "Precompile job $SLURM_JOB_ID on $SLURM_NODELIST at $(date)"

@@ -21,4 +21,5 @@ docs/site/
 *.jld2
 *.csv
 
+runs/
 scratch.jl

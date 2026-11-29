@@ -10,7 +10,7 @@
 # from <JOB_DIR>/settings.env (written by submit_queue.sh); --qos, --array, --cpus-per-task, --mem and --time
 # from submit_queue.sh. JOB_STEP=status or assemble runs one process. A preempted task is requeued by Slurm
 # and releases its unfinished claims at start.
-PKGDIR="/projects/jaca8590/Julia/AVIDSyntheticData"
+PKGDIR="/projects/jaca8590/Julia/AVID_Synthetic/AVIDSyntheticData"
 JULIA="/projects/jaca8590/software/julia-1.10.10/bin/julia"
 LOGS="/scratch/alpine/jaca8590/Julia/AVIDSyntheticData"
 . "${JOB_DIR:?JOB_DIR not set}/settings.env"
