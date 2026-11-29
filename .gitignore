@@ -20,6 +20,5 @@ docs/site/
 *.png
 *.jld2
 *.csv
-.sh
 
 scratch.jl
