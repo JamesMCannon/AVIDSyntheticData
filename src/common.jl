@@ -345,68 +345,58 @@ function perturbedsegments(tx, rx, patch; pathstep, scale, minflux)
     return [scale*patch(m.lon, m.lat) > minflux for m in segmentmids(line, wpts)]
 end
 
-function segmentedwaveguide(tx, rx, dt::DateTime, patch=nothing, ee=nothing; elonly::Bool, pathstep=100e3,
-                            scale=1.0, minflux=-Inf)
+"Whether the segment at `mid` takes the EPP-perturbed profile at flux scale `scale`."
+isperturbed(mid, patch, ee, scale, minflux) =
+    !isnothing(patch) && !isnothing(ee) && scale*patch(mid.lon, mid.lat) > minflux
+
+"""
+    waveguidesegment(mid, dist, dt, patch=nothing, ee=nothing; elonly, scale=1.0, minflux=-Inf)
+
+`HomogeneousWaveguide` starting at `dist` with ground, magnetic field and charge profiles
+evaluated at segment midpoint `mid`.
+"""
+function waveguidesegment(mid, dist, dt::DateTime, patch=nothing, ee=nothing; elonly::Bool,
+                          scale=1.0, minflux=-Inf)
     z = 0:110
     h = z*1000
 
+    ground = GROUND[LMPTools.get_groundcode(mid.lat, mid.lon)]
+    bfield = igrf(bearing(mid), mid.lat, mid.lon, year(dt))
+
+    if isperturbed(mid, patch, ee, scale, minflux)
+        flux = scale*patch(mid.lon, mid.lat)
+        local profiles
+        try
+            _, profiles = chargeprofiles(flux, mid.lat, mid.lon, ee, z, dt)
+        catch e
+            @warn "chargeprofiles failed at midpoint ($(mid.lat), $(mid.lon)) flux=$flux, falling back to background" exception=e
+            profiles = chargeprofiles(mid.lat, mid.lon, z, dt)
+        end
+    else
+        profiles = chargeprofiles(mid.lat, mid.lon, z, dt)
+    end
+    n = [Interpolations.interpolate(h, profiles[:, k], FritschButlandMonotonicInterpolation()) for k in 1:5]
+
+    species = elonly ? Species(QE, ME, n[1], electroncollisionfrequency) : (
+        Species(QE, ME, n[1], electroncollisionfrequency),  # Ne
+        Species(QE, 58000ME, n[2], ioncollisionfrequency),  # N-
+        Species(-QE, 120000ME, n[3], ioncollisionfrequency),  # Nx+
+        Species(QE, 120000ME, n[4], ioncollisionfrequency),  # Nx-
+        Species(-QE, 58000ME, n[5], ioncollisionfrequency),  # N+
+    )
+    return HomogeneousWaveguide(bfield, species, ground, dist)
+end
+
+function segmentedwaveguide(tx, rx, dt::DateTime, patch=nothing, ee=nothing; elonly::Bool, pathstep=100e3,
+                            scale=1.0, minflux=-Inf)
     line, wpts = pathpts(tx, rx; dist=pathstep)
     mids = segmentmids(line, wpts)
-
-    if elonly
-        wvgs = Vector{HomogeneousWaveguide{Species}}(undef, length(wpts))
-    else
-        wvgs = Vector{HomogeneousWaveguide{NTuple{5, Species}}}(undef, length(wpts))
-    end
-
+    S = elonly ? Species : NTuple{5, Species}
+    wvgs = Vector{HomogeneousWaveguide{S}}(undef, length(wpts))
     for i in eachindex(wpts)
-        mid = mids[i]
-
-        ground = GROUND[LMPTools.get_groundcode(mid.lat, mid.lon)]
-        bfield = igrf(bearing(mid), mid.lat, mid.lon, year(dt))
-
-        flux = isnothing(patch) ? 0.0 : scale*patch(mid.lon, mid.lat)
-        if !isnothing(patch) && !isnothing(ee) && flux > minflux
-            local background, perturbed
-            try
-                background, perturbed = chargeprofiles(flux, mid.lat, mid.lon, ee, z, dt)
-            catch e
-                @warn "chargeprofiles failed at segment $i midpoint ($(mid.lat), $(mid.lon)) flux=$flux, falling back to background" exception=e
-                background = chargeprofiles(mid.lat, mid.lon, z, dt)
-                perturbed = background  # treat as unperturbed
-            end
-            n1 = Interpolations.interpolate(h, perturbed[:,1], FritschButlandMonotonicInterpolation())
-            n2 = Interpolations.interpolate(h, perturbed[:,2], FritschButlandMonotonicInterpolation())
-            n3 = Interpolations.interpolate(h, perturbed[:,3], FritschButlandMonotonicInterpolation())
-            n4 = Interpolations.interpolate(h, perturbed[:,4], FritschButlandMonotonicInterpolation())
-            n5 = Interpolations.interpolate(h, perturbed[:,5], FritschButlandMonotonicInterpolation())
-        else
-            background = chargeprofiles(mid.lat, mid.lon, z, dt)
-            n1 = Interpolations.interpolate(h, background[:,1], FritschButlandMonotonicInterpolation())
-            n2 = Interpolations.interpolate(h, background[:,2], FritschButlandMonotonicInterpolation())
-            n3 = Interpolations.interpolate(h, background[:,3], FritschButlandMonotonicInterpolation())
-            n4 = Interpolations.interpolate(h, background[:,4], FritschButlandMonotonicInterpolation())
-            n5 = Interpolations.interpolate(h, background[:,5], FritschButlandMonotonicInterpolation())
-        end
-
-        if elonly
-            species = Species(QE, ME, n1, electroncollisionfrequency)
-        else
-            species = (
-                Species(QE, ME, n1, electroncollisionfrequency),  # Ne
-                Species(QE, 58000ME, n2, ioncollisionfrequency),  # N-
-                Species(-QE, 120000ME, n3, ioncollisionfrequency),  # Nx+
-                Species(QE, 120000ME, n4, ioncollisionfrequency),  # Nx-
-                Species(-QE, 58000ME, n5, ioncollisionfrequency),  # N+
-            )
-        end
-
-        wvgs[i] = HomogeneousWaveguide(bfield, species, ground, wpts[i].dist)
+        wvgs[i] = waveguidesegment(mids[i], wpts[i].dist, dt, patch, ee; elonly, scale, minflux)
     end
-
-    wvg = SegmentedWaveguide(wvgs)
-
-    return wvg
+    return SegmentedWaveguide(wvgs)
 end
 
 segmentediono(tx, rx, gs, dt::DateTime, patch=nothing, ee=nothing; elonly::Bool, pathstep=100e3) =
@@ -532,6 +522,77 @@ function stokes23(amps, phases)
     s = polarization_s2s3.(amps[:, iy, :], phases[:, iy, :], amps[:, ix, :], phases[:, ix, :])
     return first.(s), last.(s)
 end
+"""
+    fieldvariants(wvg, tx, rx, found; params=LMPParams()) → (amps, phases, merged, warnings)
+
+Receiver fields (component × variant) of `wvg` from each alignment's root sets in `found`
+(`found[a][j]` for segment `j`) and from their union, and the union for each segment.
+"""
+function fieldvariants(wvg, tx, rx, found; params=LMPParams())
+    merged = [TruthModes.mergeroots([f[j] for f in found]) for j in eachindex(found[1])]
+    sets = [[[f[j].roots for j in eachindex(f)] for f in found]; [[m.roots for m in merged]]]
+    gs = GroundSampler(range(tx, rx), Fields.EH)
+    amps = Matrix{Float64}(undef, length(FIELDCOMPONENTS), length(sets))
+    phases = similar(amps)
+    logger = TruthModes.WarnLogger()
+    with_logger(logger) do
+        for (v, modes) in enumerate(sets)
+            _, amp, ph = TruthModes.segmentedpropagate(wvg, tx, gs, modes; params)
+            amps[:, v] = vec(amp)
+            phases[:, v] = vec(ph)
+        end
+    end
+    return amps, phases, merged, logger.counts
+end
+
+"""
+    savetruth(modesfile, paths, segs, distances, found, merged, amps, phases; seconds, warnings,
+              fieldwarnings, reused, alignments, extra=(;)) → (amps, phases)
+
+Compare each alignment's fields with the union and report differences above `FIELD_TOL`,
+summarize the search, write `modesfile`, and return the union fields (path × component).
+"""
+function savetruth(modesfile, paths, segs, distances, found, merged, amps, phases;
+                   seconds, warnings, fieldwarnings, reused, alignments, extra=(;))
+    for i in eachindex(paths)
+        isempty(fieldwarnings[i]) || @warn "Warnings during field sum" path=pathname(paths[i]) counts=fieldwarnings[i]
+    end
+
+    Δamp = maximum(abs.(amps[:, :, 1:end-1] .- amps[:, :, end]); dims=3)[:, :, 1]
+    Δphase = maximum(abs.(rad2deg.(rem2pi.(phases[:, :, 1:end-1] .- phases[:, :, end], RoundNearest)));
+                     dims=3)[:, :, 1]
+    s2, s3 = stokes23(amps, phases)
+    Δs2 = maximum(abs.(s2[:, 1:end-1] .- s2[:, end]); dims=2)[:, 1]
+    Δs3 = maximum(abs.(s3[:, 1:end-1] .- s3[:, end]); dims=2)[:, 1]
+    checked = [findfirst(==(c), FIELDCOMPONENTS) for c in CHECKED_COMPONENTS]
+    for i in eachindex(paths)
+        for c in checked
+            if Δamp[i, c] > FIELD_TOL.amp || Δphase[i, c] > FIELD_TOL.phase
+                @warn "Truth fields differ between alignments" path=pathname(paths[i]) component=FIELDCOMPONENTS[c] Δamp=Δamp[i, c] Δphase=Δphase[i, c]
+            end
+        end
+        if Δs2[i] > FIELD_TOL.stokes || Δs3[i] > FIELD_TOL.stokes
+            @warn "Truth Stokes parameters differ between alignments" path=pathname(paths[i]) Δs2=Δs2[i] Δs3=Δs3[i]
+        end
+    end
+
+    st = reduce(vcat, (m.status for m in merged))
+    pl = reduce(vcat, ([last(x) for x in found[a][k].pairlog] for a in eachindex(alignments) for k in eachindex(segs)))
+    @info "Truth mode search" segments=length(segs) roots=length(st) status=Dict(s => count(==(s), st) for s in unique(st)) paircheck=Dict(s => count(==(s), pl) for s in unique(pl)) onlyin=sum(m.onlyin for m in merged)
+
+    jldsave(modesfile;
+        paths=pathname.(paths), segments=segs, distance=distances,
+        roots=[[found[a][k].roots for k in eachindex(segs)] for a in eachindex(alignments)],
+        status=[[String.(found[a][k].status) for k in eachindex(segs)] for a in eachindex(alignments)],
+        poles=[[found[a][k].poles for k in eachindex(segs)] for a in eachindex(alignments)],
+        pairlog=[[[(p, String(s)) for (p, s) in found[a][k].pairlog] for k in eachindex(segs)] for a in eachindex(alignments)],
+        mergedroots=[m.roots for m in merged], mergedstatus=[String.(m.status) for m in merged],
+        onlyin=[m.onlyin for m in merged],
+        seconds, warnings, fieldwarnings, reused=collect(reused),
+        amps, phases, Δamp, Δphase, Δs2, Δs3, components=collect(FIELDCOMPONENTS), alignments=collect(alignments), extra...)
+
+    return amps[:, :, end], phases[:, :, end]
+end
 
 """
     truthfields(paths, wvgs; modesfile, params=LMPParams(), alignments=(0, 1)) → (amps, phases)
@@ -573,69 +634,27 @@ function truthfields(paths, wvgs; modesfile, params=LMPParams(), alignments=(0, 
     for a in eachindex(alignments), k in eachindex(segs)
         isempty(warnings[a][k]) || @warn "Warnings during mode search" path=pathname(paths[segs[k][1]]) segment=segs[k][2] alignment=alignments[a] seconds=round(seconds[a][k]; digits=1) counts=warnings[a][k]
     end
-    merged = [TruthModes.mergeroots([found[a][k] for a in eachindex(alignments)]) for k in eachindex(segs)]
 
     nc, nv = length(FIELDCOMPONENTS), length(alignments) + 1
     amps = Array{Float64}(undef, length(paths), nc, nv)
     phases = similar(amps)
+    merged = Vector{Any}(undef, length(segs))
     fieldwarnings = [Dict{String,Int}() for _ in paths]
     prog = Progress(length(paths); desc="Fields: ")
     Threads.@threads for i in eachindex(paths)
         tx, rx = paths[i]
-        gs = GroundSampler(range(tx, rx), Fields.EH)
         ks = findall(s -> first(s) == i, segs)
-        sets = [[[found[a][k].roots for k in ks] for a in eachindex(alignments)];
-                [[merged[k].roots for k in ks]]]
-        logger = TruthModes.WarnLogger()
-        with_logger(logger) do
-            for (v, modes) in enumerate(sets)
-                _, amp, ph = TruthModes.segmentedpropagate(wvgs[i], tx, gs, modes; params)
-                amps[i, :, v] = vec(amp)
-                phases[i, :, v] = vec(ph)
-            end
-        end
-        fieldwarnings[i] = logger.counts
+        a, p, m, w = fieldvariants(wvgs[i], tx, rx, [[found[al][k] for k in ks] for al in eachindex(alignments)]; params)
+        amps[i, :, :] = a
+        phases[i, :, :] = p
+        merged[ks] = m
+        fieldwarnings[i] = w
         next!(prog)
     end
-    for i in eachindex(paths)
-        isempty(fieldwarnings[i]) || @warn "Warnings during field sum" path=pathname(paths[i]) counts=fieldwarnings[i]
-    end
 
-    Δamp = maximum(abs.(amps[:, :, 1:end-1] .- amps[:, :, end]); dims=3)[:, :, 1]
-    Δphase = maximum(abs.(rad2deg.(rem2pi.(phases[:, :, 1:end-1] .- phases[:, :, end], RoundNearest)));
-                     dims=3)[:, :, 1]
-    s2, s3 = stokes23(amps, phases)
-    Δs2 = maximum(abs.(s2[:, 1:end-1] .- s2[:, end]); dims=2)[:, 1]
-    Δs3 = maximum(abs.(s3[:, 1:end-1] .- s3[:, end]); dims=2)[:, 1]
-    checked = [findfirst(==(c), FIELDCOMPONENTS) for c in CHECKED_COMPONENTS]
-    for i in eachindex(paths)
-        for c in checked
-            if Δamp[i, c] > FIELD_TOL.amp || Δphase[i, c] > FIELD_TOL.phase
-                @warn "Truth fields differ between alignments" path=pathname(paths[i]) component=FIELDCOMPONENTS[c] Δamp=Δamp[i, c] Δphase=Δphase[i, c]
-            end
-        end
-        if Δs2[i] > FIELD_TOL.stokes || Δs3[i] > FIELD_TOL.stokes
-            @warn "Truth Stokes parameters differ between alignments" path=pathname(paths[i]) Δs2=Δs2[i] Δs3=Δs3[i]
-        end
-    end
-
-    st = reduce(vcat, (m.status for m in merged))
-    pl = reduce(vcat, ([last(x) for x in found[a][k].pairlog] for a in eachindex(alignments) for k in eachindex(segs)))
-    @info "Truth mode search" segments=length(segs) roots=length(st) status=Dict(s => count(==(s), st) for s in unique(st)) paircheck=Dict(s => count(==(s), pl) for s in unique(pl)) onlyin=sum(m.onlyin for m in merged)
-
-    jldsave(modesfile;
-        paths=pathname.(paths), segments=segs,
-        distance=[wvgs[i][j].distance for (i, j) in segs],
-        roots=[[found[a][k].roots for k in eachindex(segs)] for a in eachindex(alignments)],
-        status=[[String.(found[a][k].status) for k in eachindex(segs)] for a in eachindex(alignments)],
-        poles=[[found[a][k].poles for k in eachindex(segs)] for a in eachindex(alignments)],
-        pairlog=[[[(p, String(s)) for (p, s) in found[a][k].pairlog] for k in eachindex(segs)] for a in eachindex(alignments)],
-        mergedroots=[m.roots for m in merged], mergedstatus=[String.(m.status) for m in merged],
-        onlyin=[m.onlyin for m in merged],
-        seconds, warnings, fieldwarnings, reused=collect(reused),
-        amps, phases, Δamp, Δphase, Δs2, Δs3, components=collect(FIELDCOMPONENTS), alignments=collect(alignments), extra...)
-
-    return amps[:, :, end], phases[:, :, end], found
+    a, p = savetruth(modesfile, paths, segs, [wvgs[i][j].distance for (i, j) in segs], found, merged,
+                     amps, phases; seconds, warnings, fieldwarnings, reused, alignments, extra)
+    return a, p, found
 end
 
 """

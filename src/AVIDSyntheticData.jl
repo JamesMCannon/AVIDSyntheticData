@@ -4,7 +4,7 @@ using Dates, DelimitedFiles, LinearAlgebra
 using StableRNGs, Parameters, Distributions, JLD2
 using AxisKeys, ProgressMeter, Interpolations
 using Proj, Contour, GeoStats, ScatteredInterpolation
-using Logging
+using Logging, Serialization
 using LongwaveModePropagator
 using LongwaveModePropagator: QE, ME, waitsparameter
 
@@ -36,5 +36,6 @@ reset_rng(seed) = StableRNG(seed)
 
 include("truthmodes.jl")
 include("common.jl")
+include("truthqueue.jl")
 
 end  # module
