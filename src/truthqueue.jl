@@ -369,6 +369,10 @@ function assembletruth(runs, dir; alignments=(0, 1))
             L = layout[it]
             segs = [(i, j) for i in eachindex(r.paths) for j in axes(L[i][1], 1)]
             found = [[readresult(claims, L[i][1][j, a]) for (i, j) in segs] for a in eachindex(alignments)]
+            for al in eachindex(alignments), k in eachindex(segs)
+                w = found[al][k].warnings
+                isempty(w) || @warn "Warnings during mode search" run=r.name t path=pathname(r.paths[segs[k][1]]) segment=segs[k][2] alignment=alignments[al] seconds=round(found[al][k].seconds; digits=1) counts=w
+            end
             merged = [TruthModes.mergeroots([found[a][k] for a in eachindex(alignments)]) for k in eachindex(segs)]
             fields = [readresult(claims, L[i][2]) for i in eachindex(r.paths)]
             amps = Array{Float64}(undef, length(r.paths), nc, nv)
