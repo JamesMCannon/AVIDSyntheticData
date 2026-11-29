@@ -124,15 +124,38 @@ end
 """
     pathpts(tx, rx; dist=100e3) → (line, wpts)
 
-Return a `GeodesicLine` and waypoints `wpts` from `tx` to `rx` of path tuple `p`
-with waypoints every `dist` meters along the path.
+Return a `GeodesicLine` and waypoints `wpts` at the starts of `max(1, floor(d/dist))`
+equal-length segments from `tx` to `rx`.
 """
 function pathpts(tx, rx; dist=100e3)
     line = GeodesicLine(tx, rx)
-    wpts = waypoints(line; dist=dist)[1:end-1]
+    n = max(1, floor(Int, line.s13/dist))
+    wpts = waypoints(line; n=n+1)[1:end-1]
 
     return line, wpts
 end
+
+"""
+    segmentmids(line, wpts) → mids
+
+Points along `line` midway between each waypoint in `wpts` and the next; the last segment
+ends at the end of `line`.
+"""
+function segmentmids(line, wpts)
+    mids = similar(wpts)
+    for i in eachindex(wpts)
+        stop = i < lastindex(wpts) ? wpts[i+1].dist : line.s13
+        mids[i] = forward(line, (wpts[i].dist + stop)/2)
+    end
+    return mids
+end
+
+"""
+    bearing(pt) → az
+
+Forward azimuth (°) of the geodesic at `pt`, a point returned by `forward` or `waypoints`.
+"""
+bearing(pt) = mod(pt.baz, 360) - 180
 
 "Localize grid points to propagation paths using `obs2grid_distance`."
 struct Localizer
@@ -228,31 +251,29 @@ function waittruth(name, background, epp=nothing; force=false, paths=buildAVIDpa
 end
 
 function waitsegmentedwaveguide(tx, rx, dt, hbfcn, patch=nothing; pathstep=100e3)
-    _, wpts = pathpts(tx, rx; dist=pathstep)
-    geoaz = inverse(tx.longitude, tx.latitude, rx.longitude, rx.latitude).azi
+    line, wpts = pathpts(tx, rx; dist=pathstep)
+    mids = segmentmids(line, wpts)
 
     wvgs = Vector{HomogeneousWaveguide{Species}}(undef, length(wpts))
     for i in eachindex(wpts)
-        wpt = wpts[i]
-        
-        ground = GROUND[LMPTools.get_groundcode(wpt.lat, wpt.lon)]
-        bfield = igrf(geoaz, wpt.lat, wpt.lon, year(dt))
+        lat, lon = mids[i].lat, mids[i].lon
 
-        h, b = hbfcn(wpt.lon, wpt.lat, dt)
+        ground = GROUND[LMPTools.get_groundcode(lat, lon)]
+        bfield = igrf(bearing(mids[i]), lat, lon, year(dt))
+
+        h, b = hbfcn(lon, lat, dt)
         if !isnothing(patch)
-            Δh, Δb = patch(wpt.lon, wpt.lat)
+            Δh, Δb = patch(lon, lat)
             h += Δh  # Δh is usually a negative value for EPP
             b += Δb
         end
 
         species = Species(QE, ME, z->waitprofile(z, h, b), electroncollisionfrequency)
-        
-        wvgs[i] = HomogeneousWaveguide(bfield, species, ground, wpt.dist)
+
+        wvgs[i] = HomogeneousWaveguide(bfield, species, ground, wpts[i].dist)
     end
 
-    wvg = SegmentedWaveguide(wvgs)
-
-    return wvg
+    return SegmentedWaveguide(wvgs)
 end
 
 waitsegmentediono(tx, rx, dt, hbfcn, patch=nothing; pathstep=100e3) =
@@ -318,10 +339,10 @@ end
 "Linear EPP ramp: flux scale t/DATALENGTH at sample t."
 linearramp(t) = t/DATALENGTH
 
-"Whether each segment of the `tx`–`rx` path has scaled EPP flux above `minflux`."
+"Whether each segment of the `tx`–`rx` path has scaled EPP flux above `minflux` at its midpoint."
 function perturbedsegments(tx, rx, patch; pathstep, scale, minflux)
-    _, wpts = pathpts(tx, rx; dist=pathstep)
-    return [scale*patch(w.lon, w.lat) > minflux for w in wpts]
+    line, wpts = pathpts(tx, rx; dist=pathstep)
+    return [scale*patch(m.lon, m.lat) > minflux for m in segmentmids(line, wpts)]
 end
 
 function segmentedwaveguide(tx, rx, dt::DateTime, patch=nothing, ee=nothing; elonly::Bool, pathstep=100e3,
@@ -329,9 +350,8 @@ function segmentedwaveguide(tx, rx, dt::DateTime, patch=nothing, ee=nothing; elo
     z = 0:110
     h = z*1000
 
-    _, wpts = pathpts(tx, rx; dist=pathstep)
-
-    geoaz = inverse(tx.longitude, tx.latitude, rx.longitude, rx.latitude).azi
+    line, wpts = pathpts(tx, rx; dist=pathstep)
+    mids = segmentmids(line, wpts)
 
     if elonly
         wvgs = Vector{HomogeneousWaveguide{Species}}(undef, length(wpts))
@@ -340,19 +360,19 @@ function segmentedwaveguide(tx, rx, dt::DateTime, patch=nothing, ee=nothing; elo
     end
 
     for i in eachindex(wpts)
-        wpt = wpts[i]
-        
-        ground = GROUND[LMPTools.get_groundcode(wpt.lat, wpt.lon)]
-        bfield = igrf(geoaz, wpt.lat, wpt.lon, year(dt))
+        mid = mids[i]
 
-        flux = isnothing(patch) ? 0.0 : scale*patch(wpt.lon, wpt.lat)
+        ground = GROUND[LMPTools.get_groundcode(mid.lat, mid.lon)]
+        bfield = igrf(bearing(mid), mid.lat, mid.lon, year(dt))
+
+        flux = isnothing(patch) ? 0.0 : scale*patch(mid.lon, mid.lat)
         if !isnothing(patch) && !isnothing(ee) && flux > minflux
             local background, perturbed
             try
-                background, perturbed = chargeprofiles(flux, wpt.lat, wpt.lon, ee, z, dt)
+                background, perturbed = chargeprofiles(flux, mid.lat, mid.lon, ee, z, dt)
             catch e
-                @warn "chargeprofiles failed at waypoint $i ($(wpt.lat), $(wpt.lon)) flux=$flux, falling back to background" exception=e
-                background = chargeprofiles(wpt.lat, wpt.lon, z, dt)
+                @warn "chargeprofiles failed at segment $i midpoint ($(mid.lat), $(mid.lon)) flux=$flux, falling back to background" exception=e
+                background = chargeprofiles(mid.lat, mid.lon, z, dt)
                 perturbed = background  # treat as unperturbed
             end
             n1 = Interpolations.interpolate(h, perturbed[:,1], FritschButlandMonotonicInterpolation())
@@ -361,7 +381,7 @@ function segmentedwaveguide(tx, rx, dt::DateTime, patch=nothing, ee=nothing; elo
             n4 = Interpolations.interpolate(h, perturbed[:,4], FritschButlandMonotonicInterpolation())
             n5 = Interpolations.interpolate(h, perturbed[:,5], FritschButlandMonotonicInterpolation())
         else
-            background = chargeprofiles(wpt.lat, wpt.lon, z, dt)
+            background = chargeprofiles(mid.lat, mid.lon, z, dt)
             n1 = Interpolations.interpolate(h, background[:,1], FritschButlandMonotonicInterpolation())
             n2 = Interpolations.interpolate(h, background[:,2], FritschButlandMonotonicInterpolation())
             n3 = Interpolations.interpolate(h, background[:,3], FritschButlandMonotonicInterpolation())
@@ -381,7 +401,7 @@ function segmentedwaveguide(tx, rx, dt::DateTime, patch=nothing, ee=nothing; elo
             )
         end
 
-        wvgs[i] = HomogeneousWaveguide(bfield, species, ground, wpt.dist)
+        wvgs[i] = HomogeneousWaveguide(bfield, species, ground, wpts[i].dist)
     end
 
     wvg = SegmentedWaveguide(wvgs)
