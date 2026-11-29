@@ -51,6 +51,8 @@ release() {
 echo "truth queue task $TASK (restart ${SLURM_RESTART_COUNT:-0}): $PARTS processes × 4 threads, heap hint ${HINT}G each," \
      "target ${VAL_TARGET_HOURS} h (left: ${LEFT:-unknown}), job $CLAIM_JOBID on $SLURM_NODELIST at $(date)"
 lscpu | grep "Model name"
+grep -m1 -o avx512f /proc/cpuinfo || echo "no avx512f"
+$JULIA -e 'println("Julia CPU_NAME=", Sys.CPU_NAME)'
 release
 pids=()
 for i in $(seq 0 $((PARTS - 1))); do
