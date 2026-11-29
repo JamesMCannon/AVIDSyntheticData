@@ -27,9 +27,11 @@ lscpu | grep "Model name"
 
 $JULIA --project="$PKGDIR/scripts" -e '
     using Pkg; Pkg.precompile()
-    using AVIDSyntheticData, LongwaveModePropagator, LMPTools, EPPIonization, GeographicLib, JLD2, Serialization
-    using SpaceIndices; SpaceIndices.init()
-    println("precompile, load test and SpaceIndices.init OK")' || { echo "precompile failed at $(date)"; exit 1; }
+    using AVIDSyntheticData, LongwaveModePropagator, LMPTools, EPPIonization, GeographicLib, JLD2, Serialization, Dates
+    EPPIonization.SpaceIndices.init()
+    p = chargeprofiles(55.0, -110.0, 0:110, DateTime(2025, 6, 1, 19))
+    println("precompile, load test, SpaceIndices.init and chargeprofiles OK: profiles ", size(p))' ||
+    { echo "precompile failed at $(date)"; exit 1; }
 
 if [ -n "${JOB_DIR:-}" ]; then
     . "$JOB_DIR/settings.env"
