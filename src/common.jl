@@ -428,41 +428,57 @@ function loadfound(f)
               pairlog=[(p, Symbol(s)) for (p, s) in L[a][k]]) for k in eachindex(R[a])]
             for a in eachindex(R)]
 end
+"Path of the modes file for sample `t` of the ramp run `name`."
+rampmodesfile(name, t) = resdir(name*"_modes_t$(t).jld2")
+
+"Load `(amps, phases, found)` of one ramp sample from `modesfile`, checking it matches this run."
+function loadrampstep(modesfile, paths, mask, scale; withfound=false)
+    jldopen(modesfile, "r") do f
+        f["paths"] == pathname.(paths) && f["reused"] == mask &&
+            (!haskey(f, "scale") || f["scale"] == scale) ||
+            error("$modesfile does not match this run; delete it or set resume=false")
+        f["amps"][:, :, end], f["phases"][:, :, end], withfound ? loadfound(f) : nothing
+    end
+end
 
 """
-    rampbatchpropagate(paths, dt, patch, ee, ramp; elonly, pathstep, minflux, name, resume=false) → (amps, phases)
+    rampbatchpropagate(paths, dt, patch, ee, ramp; elonly, pathstep, minflux, name, resume=false,
+                       steps=1:DATALENGTH) → (amps, phases)
 
-Truth fields of size (path, component, t) for t = 1:DATALENGTH, with the EPP flux scaled by
-`ramp(t)`. Segments whose scaled flux is ≤ `minflux` at both t and t = 1 use the background
-profile and reuse the t = 1 mode search. Mode results are written to `<name>_modes_t<t>.jld2`.
-With `resume = true`, a sample whose modes file exists and matches this run is loaded from it.
+Truth fields of size (path, component, t) with the EPP flux scaled by `ramp(t)`, computed for the
+samples in `steps`; other samples are NaN. Segments whose scaled flux is ≤ `minflux` at both t and
+t = 1 use the background profile and reuse the t = 1 mode search, read from `<name>_modes_t1.jld2`
+when t = 1 is not in `steps`. Mode results are written to `<name>_modes_t<t>.jld2`. With
+`resume = true`, a sample whose modes file exists and matches this run is loaded from it.
 """
-function rampbatchpropagate(paths, dt, patch, ee, ramp; elonly, pathstep, minflux, name, resume=false)
-    amps = Array{Float64}(undef, length(paths), length(FIELDCOMPONENTS), DATALENGTH)
+function rampbatchpropagate(paths, dt, patch, ee, ramp; elonly, pathstep, minflux, name, resume=false,
+                            steps=1:DATALENGTH)
+    amps = fill(NaN, length(paths), length(FIELDCOMPONENTS), DATALENGTH)
     phases = similar(amps)
-    pert1, found1 = nothing, nothing
-    for t in 1:DATALENGTH
+    perturbed(scale) = reduce(vcat, [perturbedsegments(tx, rx, patch; pathstep, scale, minflux) for (tx, rx) in paths])
+    pert1 = perturbed(ramp(1))
+    found1 = nothing
+    for t in steps
         scale = ramp(t)
-        modesfile = resdir(name*"_modes_t$(t).jld2")
-        pert = reduce(vcat, [perturbedsegments(tx, rx, patch; pathstep, scale, minflux) for (tx, rx) in paths])
-        mask = isnothing(pert1) ? falses(length(pert)) : .!pert .& .!pert1
+        modesfile = rampmodesfile(name, t)
+        mask = t == 1 ? falses(length(pert1)) : .!perturbed(scale) .& .!pert1
         if resume && isfile(modesfile)
-            a, p, found = jldopen(modesfile, "r") do f
-                f["paths"] == pathname.(paths) && f["reused"] == mask &&
-                    (!haskey(f, "scale") || f["scale"] == scale) ||
-                    error("$modesfile does not match this run; delete it or set resume=false")
-                f["amps"][:, :, end], f["phases"][:, :, end], t == 1 ? loadfound(f) : nothing
-            end
+            a, p, found = loadrampstep(modesfile, paths, mask, scale; withfound=(t == 1))
             @info "EPP ramp sample loaded" t scale modesfile
         else
+            if t > 1 && isnothing(found1)
+                file1 = rampmodesfile(name, 1)
+                isfile(file1) || error("sample t = $t reuses the t = 1 mode search; compute t = 1 first ($file1 not found)")
+                _, _, found1 = loadrampstep(file1, paths, falses(length(pert1)), ramp(1); withfound=true)
+            end
             @info "EPP ramp sample" t scale
             wvgs = [segmentedwaveguide(tx, rx, dt, patch, ee; elonly, pathstep, scale, minflux) for (tx, rx) in paths]
-            reuse = isnothing(found1) ? nothing : (found=found1, mask=mask)
+            reuse = t == 1 ? nothing : (found=found1, mask=mask)
             a, p, found = truthfields(paths, wvgs; modesfile, reuse, extra=(; t, scale))
         end
         amps[:, :, t] = a
         phases[:, :, t] = p
-        t == 1 && ((pert1, found1) = (pert, found))
+        t == 1 && (found1 = found)
     end
     return amps, phases
 end
