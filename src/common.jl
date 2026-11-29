@@ -644,17 +644,18 @@ function truthfields(paths, wvgs; modesfile, params=LMPParams(), alignments=(0, 
     Threads.@threads for i in eachindex(paths)
         tx, rx = paths[i]
         ks = findall(s -> first(s) == i, segs)
-        a, p, m, w = fieldvariants(wvgs[i], tx, rx, [[found[al][k] for k in ks] for al in eachindex(alignments)]; params)
-        amps[i, :, :] = a
-        phases[i, :, :] = p
-        merged[ks] = m
-        fieldwarnings[i] = w
+        pamp, pphase, pmerged, pwarn = fieldvariants(wvgs[i], tx, rx,
+            [[found[al][k] for k in ks] for al in eachindex(alignments)]; params)
+        amps[i, :, :] = pamp
+        phases[i, :, :] = pphase
+        merged[ks] = pmerged
+        fieldwarnings[i] = pwarn
         next!(prog)
     end
 
-    a, p = savetruth(modesfile, paths, segs, [wvgs[i][j].distance for (i, j) in segs], found, merged,
-                     amps, phases; seconds, warnings, fieldwarnings, reused, alignments, extra)
-    return a, p, found
+    obsamp, obsphase = savetruth(modesfile, paths, segs, [wvgs[i][j].distance for (i, j) in segs], found, merged,
+                                 amps, phases; seconds, warnings, fieldwarnings, reused, alignments, extra)
+    return obsamp, obsphase, found
 end
 const NE_Z = 0:110   # km
 
