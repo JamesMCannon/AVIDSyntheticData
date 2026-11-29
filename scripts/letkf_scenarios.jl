@@ -45,7 +45,7 @@ scenario without EPP.
 
 See also: [runandplotfullday](@ref)
 """
-function runandplotfulldayepp(scenarios, epp, paths=buildAVIDpaths, force=false)
+function runandplotfulldayepp(scenarios, epp, paths=buildAVIDpaths, force=false; ramp=nothing, minflux=0.0, resume=false)
     for f in scenarios
         s = string(f)
         
@@ -55,7 +55,7 @@ function runandplotfulldayepp(scenarios, epp, paths=buildAVIDpaths, force=false)
         if :hbfcn in keys(f())
             data = AVIDSyntheticData.waittruth(s*"_"*string(epp), f(), epp(); paths=paths(), force=force)
         else
-            data = AVIDSyntheticData.truth(s*"_"*string(epp), f(), epp(); paths=paths(), force=force)
+            data = AVIDSyntheticData.truth(s*"_"*string(epp), f(), epp(); paths=paths(), force=force, ramp, minflux, resume)
         end        
     end
 end
@@ -70,7 +70,7 @@ end
 # as-is on general installs.
 
 # Wait and Spies and realistic daytime ionospheres
-runandplotfullday((day1, morning1, night1), buildreducedAVIDpaths, true)
+#runandplotfullday((day1, morning1, night1), buildreducedAVIDpaths, true)
 #runandplotfullday((day1, morning1, night1), buildAVIDpaths, true)
 #runandplotfullday((day1, morning1, night1), buildAVIDpluspaths)
 #runandplotfullday((day1, ), buildAVIDpluspaths)
@@ -98,5 +98,20 @@ for (scenario_fn, epp_fn) in [(day1, eppa), (day1, eppb), (day1, eppc), (day1, e
     AVIDSyntheticData.truth_Ne_grid(s, bg, ep)
 end
 =#
+runandplotfulldayepp((day1,), eppa, buildAVIDpaths, false; ramp=AVIDSyntheticData.linearramp, resume=true)  # ramped
+AVIDSyntheticData.truth_Ne_grid("day1_eppa", day1(), eppa(); ramp=AVIDSyntheticData.linearramp)
+
+runandplotfullday((day1, morning1, night1), buildreducedAVIDpaths, false)
+runandplotfullday((day1, morning1, night1), buildAVIDpaths, false)
+
+runandplotfulldayepp((day1,), eppb, buildAVIDpaths, false; ramp=AVIDSyntheticData.linearramp, resume=true)  
+AVIDSyntheticData.truth_Ne_grid("day1_eppb", day1(), eppb(); ramp=AVIDSyntheticData.linearramp)
+
+runandplotfulldayepp((day1,), eppc, buildAVIDpaths, false; ramp=AVIDSyntheticData.linearramp, resume=true)  
+AVIDSyntheticData.truth_Ne_grid("day1_eppc", day1(), eppc(); ramp=AVIDSyntheticData.linearramp)
+
+runandplotfulldayepp((day1,), eppd, buildAVIDpaths, false; ramp=AVIDSyntheticData.linearramp, resume=true)  
+AVIDSyntheticData.truth_Ne_grid("day1_eppd", day1(), eppd(); ramp=AVIDSyntheticData.linearramp)
+
 # And for background (no EPP) scenarios if needed:
 # AVIDSyntheticData.truth_Ne_grid("day1_noEPP", day1())

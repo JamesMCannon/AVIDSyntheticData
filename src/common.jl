@@ -275,9 +275,10 @@ Generate simulated truth observations with realistic ionosphere profiles.
 data = truth("obs_day1", day1(), epp1())
 ```
 """
-function truth(name, background, epp=nothing; force=false, paths=buildAVIDpaths())
+function truth(name, background, epp=nothing; force=false, paths=buildAVIDpaths(), ramp=nothing, minflux=0.0, resume=false)
 
     @unpack dt, pathstep, elonly, rng, σamp, σphase = background
+    isnothing(ramp) || isnothing(epp) || (name *= "_ramp")
 
     obs_fname = resdir(name*".jld2")
     modesfile = resdir(name*"_modes.jld2")
@@ -285,9 +286,12 @@ function truth(name, background, epp=nothing; force=false, paths=buildAVIDpaths(
     if force || !isfile(obs_fname)
         if isnothing(epp)
             obsamp, obsphase = batchpropagate(paths, dt; elonly, pathstep, modesfile)
-        else
+        elseif isnothing(ramp)
             @unpack patch, ee = epp
             obsamp, obsphase = batchpropagate(paths, dt, patch, ee; elonly, pathstep, modesfile)
+        else
+            @unpack patch, ee = epp
+            obsamp, obsphase = rampbatchpropagate(paths, dt, patch, ee, ramp; elonly, pathstep, minflux, name, resume)
         end
         jldsave(obs_fname; obsamp, obsphase, components=collect(FIELDCOMPONENTS))
     else
@@ -311,7 +315,17 @@ function truth(name, background, epp=nothing; force=false, paths=buildAVIDpaths(
     return data
 end
 
-function segmentedwaveguide(tx, rx, dt::DateTime, patch=nothing, ee=nothing; elonly::Bool, pathstep=100e3)
+"Linear EPP ramp: flux scale t/DATALENGTH at sample t."
+linearramp(t) = t/DATALENGTH
+
+"Whether each segment of the `tx`–`rx` path has scaled EPP flux above `minflux`."
+function perturbedsegments(tx, rx, patch; pathstep, scale, minflux)
+    _, wpts = pathpts(tx, rx; dist=pathstep)
+    return [scale*patch(w.lon, w.lat) > minflux for w in wpts]
+end
+
+function segmentedwaveguide(tx, rx, dt::DateTime, patch=nothing, ee=nothing; elonly::Bool, pathstep=100e3,
+                            scale=1.0, minflux=-Inf)
     z = 0:110
     h = z*1000
 
@@ -331,8 +345,8 @@ function segmentedwaveguide(tx, rx, dt::DateTime, patch=nothing, ee=nothing; elo
         ground = GROUND[LMPTools.get_groundcode(wpt.lat, wpt.lon)]
         bfield = igrf(geoaz, wpt.lat, wpt.lon, year(dt))
 
-        if !isnothing(patch) && !isnothing(ee)
-            flux = patch(wpt.lon, wpt.lat)
+        flux = isnothing(patch) ? 0.0 : scale*patch(wpt.lon, wpt.lat)
+        if !isnothing(patch) && !isnothing(ee) && flux > minflux
             local background, perturbed
             try
                 background, perturbed = chargeprofiles(flux, wpt.lat, wpt.lon, ee, z, dt)
@@ -387,12 +401,101 @@ function batchpropagate(paths, dt, patch=nothing, ee=nothing; elonly, pathstep, 
     wvgs = [segmentedwaveguide(tx, rx, dt, patch, ee; elonly, pathstep) for (tx, rx) in paths]
     return truthfields(paths, wvgs; modesfile)
 end
+"Rebuild `truthfields`' per-alignment, per-segment search results from a modes file."
+function loadfound(f)
+    R, S, P, L = f["roots"], f["status"], f["poles"], f["pairlog"]
+    return [[(; roots=R[a][k], status=Symbol.(S[a][k]), poles=P[a][k], nraw=0,
+              pairlog=[(p, Symbol(s)) for (p, s) in L[a][k]]) for k in eachindex(R[a])]
+            for a in eachindex(R)]
+end
 
-const FIELD_TOL = (amp=0.015, phase=0.15)  # dB, degrees
+"""
+    rampbatchpropagate(paths, dt, patch, ee, ramp; elonly, pathstep, minflux, name, resume=false) → (amps, phases)
 
-const TRUTH_PARAMS = LMPParams(
-    integrationparams=IntegrationParams(maxiters=1_000_000),
-    wavefieldintegrationparams=IntegrationParams(solver=LongwaveModePropagator.Tsit5(), tolerance=1e-6, maxiters=1_000_000))
+Truth fields of size (path, component, t) for t = 1:DATALENGTH, with the EPP flux scaled by
+`ramp(t)`. Segments whose scaled flux is ≤ `minflux` at both t and t = 1 use the background
+profile and reuse the t = 1 mode search. Mode results are written to `<name>_modes_t<t>.jld2`.
+With `resume = true`, a sample whose modes file exists and matches this run is loaded from it.
+"""
+function rampbatchpropagate(paths, dt, patch, ee, ramp; elonly, pathstep, minflux, name, resume=false)
+    amps = Array{Float64}(undef, length(paths), length(FIELDCOMPONENTS), DATALENGTH)
+    phases = similar(amps)
+    pert1, found1 = nothing, nothing
+    for t in 1:DATALENGTH
+        scale = ramp(t)
+        modesfile = resdir(name*"_modes_t$(t).jld2")
+        pert = reduce(vcat, [perturbedsegments(tx, rx, patch; pathstep, scale, minflux) for (tx, rx) in paths])
+        mask = isnothing(pert1) ? falses(length(pert)) : .!pert .& .!pert1
+        if resume && isfile(modesfile)
+            a, p, found = jldopen(modesfile, "r") do f
+                f["paths"] == pathname.(paths) && f["reused"] == mask &&
+                    (!haskey(f, "scale") || f["scale"] == scale) ||
+                    error("$modesfile does not match this run; delete it or set resume=false")
+                f["amps"][:, :, end], f["phases"][:, :, end], t == 1 ? loadfound(f) : nothing
+            end
+            @info "EPP ramp sample loaded" t scale modesfile
+        else
+            @info "EPP ramp sample" t scale
+            wvgs = [segmentedwaveguide(tx, rx, dt, patch, ee; elonly, pathstep, scale, minflux) for (tx, rx) in paths]
+            reuse = isnothing(found1) ? nothing : (found=found1, mask=mask)
+            a, p, found = truthfields(paths, wvgs; modesfile, reuse, extra=(; t, scale))
+        end
+        amps[:, :, t] = a
+        phases[:, :, t] = p
+        t == 1 && ((pert1, found1) = (pert, found))
+    end
+    return amps, phases
+end
+
+const FIELD_TOL = (amp=0.015, phase=0.15, stokes=0.0019)  # dB, degrees, normalized Stokes
+const CHECKED_COMPONENTS = ("Ez", "Hy")
+
+"""
+    phasediff(a, b; deg=false)
+
+Compute the smallest angle `a - b` in radians if `deg=false`, otherwise degrees.
+Copied verbatim from ModifiedVLFInversionAlgorithms `utils.jl`.
+"""
+function phasediff(a, b; deg=false)
+    if isnan(a) || isnan(b)
+        # possible Julia bug: mod2pi(NaN) returns a number
+        return NaN
+    end
+    
+    if deg
+        a, b = deg2rad(a), deg2rad(b)
+    end
+
+    d = mod2pi(a) - mod2pi(b)
+    d = mod2pi(d + π) - π
+
+    if deg
+        d = rad2deg(d)
+    end
+
+    return d
+end
+
+"""
+    polarization_s2s3(amp_y, phase_y, amp_x, phase_x) → (s2, s3)
+
+Normalized-Stokes coordinates of ρ = Hx/Hy. Copied verbatim from
+ModifiedVLFInversionAlgorithms `forwardmodel.jl`, which is the source of truth for
+the convention.
+"""
+function polarization_s2s3(amp_y, phase_y, amp_x, phase_x)
+    r = exp10((amp_x - amp_y)/20)
+    Δψ = phasediff(phase_x, phase_y)
+    denom = 1 + r^2
+    return 2r*cos(Δψ)/denom, 2r*sin(Δψ)/denom
+end
+
+"s₂ and s₃ (path × variant) from LMP-order amplitudes and phases, using `polarization_s2s3`."
+function stokes23(amps, phases)
+    ix, iy = findfirst(==("Hx"), FIELDCOMPONENTS), findfirst(==("Hy"), FIELDCOMPONENTS)
+    s = polarization_s2s3.(amps[:, iy, :], phases[:, iy, :], amps[:, ix, :], phases[:, ix, :])
+    return first.(s), last.(s)
+end
 
 """
     truthfields(paths, wvgs; modesfile, params=LMPParams(), alignments=(0, 1)) → (amps, phases)
@@ -402,7 +505,7 @@ fields from the union of the root sets. Fields from each alignment are compared 
 and any path and component differing by more than `FIELD_TOL` is reported. Roots, poles, pair
 checks and field differences are written to `modesfile`.
 """
-function truthfields(paths, wvgs; modesfile, params=LMPParams(), alignments=(0, 1))
+function truthfields(paths, wvgs; modesfile, params=LMPParams(), alignments=(0, 1), reuse=nothing, extra=(;))
     TruthModes.checkdmodal()
     segs = [(i, j) for i in eachindex(wvgs) for j in 1:length(wvgs[i])]
     regions = [TruthModes.truthregions(; alignment=a) for a in alignments]
@@ -412,17 +515,23 @@ function truthfields(paths, wvgs; modesfile, params=LMPParams(), alignments=(0, 
     warnings = [[Dict{String,Int}() for _ in segs] for _ in alignments]
 
     prog = Progress(length(tasks); desc="Mode search: ")
+    reused = isnothing(reuse) ? falses(length(segs)) : reuse.mask
+    length(reused) == length(segs) || throw(ArgumentError("reuse.mask must have one entry per segment"))
     Threads.@threads for t in tasks
         a, k = t
-        i, j = segs[k]
-        me = LongwaveModePropagator.PhysicalModeEquation(paths[i][1].frequency, wvgs[i][j])
-        logger = TruthModes.WarnLogger()
-        t0 = time()
-        found[a][k] = with_logger(logger) do
-            TruthModes.searchsegment(me; regions=regions[a], params)
+        if reused[k]
+            found[a][k] = reuse.found[a][k]
+        else
+            i, j = segs[k]
+            me = LongwaveModePropagator.PhysicalModeEquation(paths[i][1].frequency, wvgs[i][j])
+            logger = TruthModes.WarnLogger()
+            t0 = time()
+            found[a][k] = with_logger(logger) do
+                TruthModes.searchsegment(me; regions=regions[a], params)
+            end
+            seconds[a][k] = time() - t0
+            warnings[a][k] = logger.counts
         end
-        seconds[a][k] = time() - t0
-        warnings[a][k] = logger.counts
         next!(prog)
     end
     for a in eachindex(alignments), k in eachindex(segs)
@@ -433,7 +542,6 @@ function truthfields(paths, wvgs; modesfile, params=LMPParams(), alignments=(0, 
     nc, nv = length(FIELDCOMPONENTS), length(alignments) + 1
     amps = Array{Float64}(undef, length(paths), nc, nv)
     phases = similar(amps)
-    prog = Progress(length(paths); desc="Fields: ")
     fieldwarnings = [Dict{String,Int}() for _ in paths]
     prog = Progress(length(paths); desc="Fields: ")
     Threads.@threads for i in eachindex(paths)
@@ -460,9 +568,18 @@ function truthfields(paths, wvgs; modesfile, params=LMPParams(), alignments=(0, 
     Δamp = maximum(abs.(amps[:, :, 1:end-1] .- amps[:, :, end]); dims=3)[:, :, 1]
     Δphase = maximum(abs.(rad2deg.(rem2pi.(phases[:, :, 1:end-1] .- phases[:, :, end], RoundNearest)));
                      dims=3)[:, :, 1]
-    for i in eachindex(paths), c in 1:nc
-        if Δamp[i, c] > FIELD_TOL.amp || Δphase[i, c] > FIELD_TOL.phase
-            @warn "Truth fields differ between alignments" path=pathname(paths[i]) component=FIELDCOMPONENTS[c] Δamp=Δamp[i, c] Δphase=Δphase[i, c]
+    s2, s3 = stokes23(amps, phases)
+    Δs2 = maximum(abs.(s2[:, 1:end-1] .- s2[:, end]); dims=2)[:, 1]
+    Δs3 = maximum(abs.(s3[:, 1:end-1] .- s3[:, end]); dims=2)[:, 1]
+    checked = [findfirst(==(c), FIELDCOMPONENTS) for c in CHECKED_COMPONENTS]
+    for i in eachindex(paths)
+        for c in checked
+            if Δamp[i, c] > FIELD_TOL.amp || Δphase[i, c] > FIELD_TOL.phase
+                @warn "Truth fields differ between alignments" path=pathname(paths[i]) component=FIELDCOMPONENTS[c] Δamp=Δamp[i, c] Δphase=Δphase[i, c]
+            end
+        end
+        if Δs2[i] > FIELD_TOL.stokes || Δs3[i] > FIELD_TOL.stokes
+            @warn "Truth Stokes parameters differ between alignments" path=pathname(paths[i]) Δs2=Δs2[i] Δs3=Δs3[i]
         end
     end
 
@@ -479,10 +596,10 @@ function truthfields(paths, wvgs; modesfile, params=LMPParams(), alignments=(0, 
         pairlog=[[[(p, String(s)) for (p, s) in found[a][k].pairlog] for k in eachindex(segs)] for a in eachindex(alignments)],
         mergedroots=[m.roots for m in merged], mergedstatus=[String.(m.status) for m in merged],
         onlyin=[m.onlyin for m in merged],
-        seconds, warnings, fieldwarnings,
-        amps, phases, Δamp, Δphase, components=collect(FIELDCOMPONENTS), alignments=collect(alignments))
+        seconds, warnings, fieldwarnings, reused=collect(reused),
+        amps, phases, Δamp, Δphase, Δs2, Δs3, components=collect(FIELDCOMPONENTS), alignments=collect(alignments), extra...)
 
-    return amps[:, :, end], phases[:, :, end]
+    return amps[:, :, end], phases[:, :, end], found
 end
 
 """
@@ -503,7 +620,8 @@ The saved file contains:
   - `Ne_grid` :: Array{Float64,3} — size (ny, nx, nz), Ne in m⁻³
   - `lola`   :: Vector{Tuple}  — (lon, lat) for each flattened grid point (y-fastest)
 """
-function truth_Ne_grid(name, background, epp=nothing; force=false)
+function truth_Ne_grid(name, background, epp=nothing; force=false, ramp=nothing, minflux=0.0)
+    isnothing(ramp) || isnothing(epp) || (name *= "_ramp")
     fname = resdir(name * "_Ne_grid.jld2")
     force || isfile(fname) && return jldopen(fname, "r") do f
         f["x_grid"], f["y_grid"], f["z_km"], f["Ne_grid"]
@@ -527,7 +645,9 @@ function truth_Ne_grid(name, background, epp=nothing; force=false)
     npts = length(lola)
     nx, ny = length(x_grid), length(y_grid)
 
-    Ne_flat = Matrix{Float64}(undef, npts, nz)
+    scales = isnothing(ramp) ? [1.0] : ramp.(1:DATALENGTH)
+    mf = isnothing(ramp) ? -Inf : minflux
+    Ne_flat = Array{Float64}(undef, npts, nz, length(scales))
 
     patch = isnothing(epp) ? nothing : epp.patch
     ee    = isnothing(epp) ? nothing : epp.ee
@@ -535,34 +655,34 @@ function truth_Ne_grid(name, background, epp=nothing; force=false)
     @showprogress "Ne grid" for i in eachindex(lola)
         lon, lat = lola[i]
 
-        # Points outside the geographic bounds get NaN (localization will mask them anyway)
         if lon < west || lon > east || lat < south || lat > north
-            Ne_flat[i, :] .= NaN
+            Ne_flat[i, :, :] .= NaN
             continue
         end
 
-        if !isnothing(patch) && !isnothing(ee)
-            flux = patch(lon, lat)
-            try
-                _, perturbed = chargeprofiles(flux, lat, lon, ee, z, dt)
-                Ne_flat[i, :] = perturbed[:, 1]   # column 1 = Ne
-            catch e
-                @warn "chargeprofiles (EPP) failed at ($lat, $lon), using background" exception=e
-                bg = chargeprofiles(lat, lon, z, dt)
-                Ne_flat[i, :] = bg[:, 1]
+        for (s, scale) in enumerate(scales)
+            flux = isnothing(patch) ? 0.0 : scale*patch(lon, lat)
+            if !isnothing(patch) && !isnothing(ee) && flux > mf
+                try
+                    _, perturbed = chargeprofiles(flux, lat, lon, ee, z, dt)
+                    Ne_flat[i, :, s] = perturbed[:, 1]
+                catch e
+                    @warn "chargeprofiles (EPP) failed at ($lat, $lon), using background" exception=e
+                    Ne_flat[i, :, s] = chargeprofiles(lat, lon, z, dt)[:, 1]
+                end
+            else
+                Ne_flat[i, :, s] = chargeprofiles(lat, lon, z, dt)[:, 1]
             end
-        else
-            bg = chargeprofiles(lat, lon, z, dt)
-            Ne_flat[i, :] = bg[:, 1]
         end
     end
 
     # Reshape: densify is x-outer/y-inner → linear index has y varying fastest
     # → reshape to (ny, nx, nz) so Ne_grid[iy, ix, iz] indexes naturally
-    Ne_grid = reshape(Ne_flat, ny, nx, nz)
+    Ne_grid = reshape(Ne_flat, ny, nx, nz, length(scales))
+    isnothing(ramp) && (Ne_grid = dropdims(Ne_grid; dims=4))
 
     jldsave(fname; x_grid=collect(x_grid), y_grid=collect(y_grid),
-                   z_km=collect(z), Ne_grid, lola)
+                   z_km=collect(z), Ne_grid, lola, scales)
 
     return x_grid, y_grid, z, Ne_grid
 end
