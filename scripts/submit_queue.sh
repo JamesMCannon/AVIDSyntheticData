@@ -27,10 +27,10 @@ CONSTRAINT="cascadelake|skylake|5418y|gold5418y|6548y|epyc7713|epyc7713p|epyc935
 
 pre=$(sbatch --parsable $LAIRX truth_precompile.sh)
 lair=$(VAL_PREFIX=lair IDLE_MINUTES=600 sbatch --parsable $LAIR --dependency=afterok:$pre \
-       --array=0 --time=4-00:00:00 --job-name=truthq_lair queue_task.sh)
+       --array=0 --time=12:00:00 --job-name=truthq_lair queue_task.sh)
 gen=$(VAL_PREFIX=gen IDLE_MINUTES=20 sbatch --parsable --qos=preemptable --requeue $PREEMPTX \
       --constraint="$CONSTRAINT" --dependency=afterok:$pre --array=0-$((NPRE - 1)) \
       --cpus-per-task=$CPRE --mem=$((CPRE * 4))G --time=08:00:00 --job-name=truthq_gen queue_task.sh)
-asm=$(JOB_STEP=assemble sbatch --parsable $LAIR --dependency=afterany:$lair:$gen \
-      --time=04:00:00 --job-name=truthq_asm queue_task.sh)
+asm=$(JOB_STEP=assemble sbatch --parsable --qos=preemptable --requeue $PREEMPTX --dependency=afterany:$lair:$gen \
+      --cpus-per-task=4 --mem=32G --time=04:00:00 --job-name=truthq_asm queue_task.sh)
 echo "run $RUN: precompile=$pre lair=$lair gen=$gen assemble=$asm"
