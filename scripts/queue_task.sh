@@ -27,18 +27,19 @@ if [ "${JOB_STEP:-run}" != run ]; then
     exit $?
 fi
 
+QJOB="${SLURM_ARRAY_JOB_ID:+${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}}"
+QJOB="${QJOB:-$SLURM_JOB_ID}"
 LEFT=""
-for i in 1 2 3 4 5 6; do LEFT=$(squeue -h -j "$SLURM_JOB_ID" -o %L 2>/dev/null); [ -n "$LEFT" ] && break; sleep 10; done
+for i in 1 2 3 4 5 6; do LEFT=$(squeue -h -j "$QJOB" -o %L 2>/dev/null | head -n1); [ -n "$LEFT" ] && break; sleep 10; done
 if [ -n "$LEFT" ]; then
     export VAL_TARGET_HOURS=$(echo "$LEFT" | awk -F"[-:]" '{ if (NF == 4) h = 24*$1 + $2 + $3/60; else if (NF == 3) h = $1 + $2/60; else h = $1/60; t = h - 0.25; print (t < 0.25 ? 0.25 : t) }')
 else
-    END=$(scontrol show job "$SLURM_JOB_ID" 2>/dev/null | grep -o 'EndTime=[^ ]*' | cut -d= -f2)
+    END=$(scontrol show job "$QJOB" 2>/dev/null | grep -o 'EndTime=[^ ]*' | head -n1 | cut -d= -f2)
     export VAL_TARGET_HOURS=$(awk -v e="$(date -d "$END" +%s 2>/dev/null || echo 0)" -v n="$(date +%s)" 'BEGIN { t = (e - n)/3600 - 0.25; print (t < 0.25 ? 2 : t) }')
 fi
 
 export JULIA_NUM_THREADS=4 JOB_STEP=run
-CLAIM_JOBID="${SLURM_ARRAY_JOB_ID:+${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}}"
-export CLAIM_JOBID="${CLAIM_JOBID:-$SLURM_JOB_ID}"
+export CLAIM_JOBID="$QJOB"
 PARTS=$(( SLURM_CPUS_PER_TASK / 4 ))
 TASK="${VAL_PREFIX}${SLURM_ARRAY_TASK_ID}"
 CLAIMS="$JOB_DIR/claims"
